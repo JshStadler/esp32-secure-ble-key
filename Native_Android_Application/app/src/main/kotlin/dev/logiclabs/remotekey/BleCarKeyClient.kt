@@ -714,7 +714,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         if (proof != null) {
             proofResult = null; stop(); proof(false); return
         }
-        diagnostic("BLE failure: $message")
+        diagnostic("BLE failure at stage=$stage: $message (direct=$attemptingDirect, ready=$ready)")
         val wasPress = pendingCommand == CarKeyProtocol.PRESS_COMMAND
         val wasPsk = pskRequest != null
         val wasOta = otaInFlight
@@ -735,6 +735,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             }
             retryFailures = (retryFailures + 1).coerceAtMost(4)
             val delay = (1_000L shl retryFailures) + (Math.random() * 500).toLong()
+            diagnostic("Retry $retryFailures scheduled in ${delay}ms; mode=${if (preferDirect) "cached address" else "scan"}")
             later(delay) { start(psk, reconnectAddress, preferDirect) }
         }
     }

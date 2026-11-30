@@ -17,6 +17,52 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ConcurrentDashboardPressTest {
+    @Test fun durationSettingsValidateDifferentUnitsAndKeepSelectionsIndependent() = withDashboard { activity, _, _ ->
+        invoke(activity, "showAppSettings")
+        shadowOf(Looper.getMainLooper()).idle()
+        val settings = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        fun children(view: android.view.View): List<android.view.View> = listOf(view) + if (view is android.view.ViewGroup)
+            (0 until view.childCount).flatMap { children(view.getChildAt(it)) } else emptyList()
+        fun button(dialog: android.app.AlertDialog, prefix: String) = children(dialog.window!!.decorView)
+            .filterIsInstance<Button>().first { it.text.startsWith(prefix) }
+        button(settings, "Background connections:").performClick()
+        val choices = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        choices.listView.performItemClick(choices.listView.getChildAt(3), 3, 3)
+        shadowOf(Looper.getMainLooper()).idle()
+        val background = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        children(background.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("75")
+        children(background.window!!.decorView).filterIsInstance<android.widget.Spinner>().single().setSelection(0)
+        background.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+        button(settings, "Queued press timeout:").performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val press = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        val amount = children(press.window!!.decorView).filterIsInstance<android.widget.EditText>().single()
+        val unit = children(press.window!!.decorView).filterIsInstance<android.widget.Spinner>().single()
+        amount.setText("0")
+        press.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+        assertTrue(press.isShowing)
+        assertNotNull(amount.error)
+        amount.setText("3"); unit.setSelection(1)
+        press.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+        assertEquals("Background connections: 75 seconds", button(settings, "Background connections:").text)
+        assertEquals("Queued press timeout: 3 minutes", button(settings, "Queued press timeout:").text)
+        settings.dismiss()
+    }
+
+    @Test fun stoppedClientIsReplacedWithoutRestartingTheActivity() = withDashboard { activity, buttons, _ ->
+        buttons.getValue("car").performClick()
+        buttons.getValue("car").performClick() // Cancel the unsent authorization.
+        @Suppress("UNCHECKED_CAST")
+        val clients = field(activity, "clients") as Map<String, BleCarKeyClient>
+        val stopped = clients.getValue("car")
+        stopped.stop()
+        assertFalse(stopped.isRunning)
+        MainActivity::class.java.getDeclaredMethod("ensureClient", BleDeviceProfile::class.java, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(activity, BleDeviceProfiles.CAR, false)
+        assertNotSame(stopped, clients.getValue("car"))
+        assertTrue(clients.getValue("car").isRunning)
+    }
+
     private fun field(owner: Any, name: String): Any? = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
     private fun set(owner: Any, name: String, value: Any) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(owner, value)
     private fun invoke(activity: MainActivity, name: String): Any? = MainActivity::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)

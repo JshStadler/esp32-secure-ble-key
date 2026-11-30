@@ -12,6 +12,11 @@ import androidx.core.app.NotificationCompat
 /** A foreground owner for independent, short-lived device sessions. All callbacks use the main looper. */
 class WidgetPressService : Service() {
     companion object {
+        private var liveService: WidgetPressService? = null
+        /** The foreground dashboard takes over idle links, never an authorized press. */
+        internal fun releaseIdleConnection(profileId: String) {
+            liveService?.sessions?.get(profileId)?.takeIf { !it.window.busy }?.let { it.end(it.message) }
+        }
         internal fun cancellationIntent(context: Context, profileId: String, requestId: String) =
             Intent(context, WidgetPressService::class.java).setAction("cancel")
                 .setData(Uri.parse("remotekey://widget-action/cancel/$requestId"))
@@ -40,6 +45,7 @@ class WidgetPressService : Service() {
         }
     }
     private var lastStartId = 0
+    override fun onCreate() { super.onCreate(); liveService = this }
     override fun onBind(intent: Intent?) = null
     private fun now() = SystemClock.elapsedRealtime()
 
@@ -52,8 +58,9 @@ class WidgetPressService : Service() {
         }
         when (intent?.action) {
             "cancel" -> {
-                val owner = sessions[intent.getStringExtra("cancel_profile_id")]
-                owner?.cancelPress(intent.getStringExtra("cancel_request_id"))
+                val profileId = intent.getStringExtra("cancel_profile_id")
+                val requestId = intent.getStringExtra("cancel_request_id")
+                if (profileId != null && requestId != null) SharedPressQueue.cancel(profileId, requestId)
                 stopIfIdle()
                 return START_NOT_STICKY
             }
@@ -70,6 +77,10 @@ class WidgetPressService : Service() {
         if (!requests.accept(requestId, requestedAt, now())) { stopIfIdle(); return START_NOT_STICKY }
         val widgetId = intent?.getIntExtra("widget_id", AppWidgetManager.INVALID_APPWIDGET_ID) ?: AppWidgetManager.INVALID_APPWIDGET_ID
         val id = PressWidgetProvider.deviceId(this, widgetId)
+        if (id != null && SharedPressQueue[id] != null) {
+            EventLog.add(this, EventLog.Kind.DIAGNOSTIC, "Widget tap ignored: device already has a queued or sending press", deviceId = id)
+            stopIfIdle(); return START_NOT_STICKY
+        }
         // One in-flight action per device; another device's request never blocks or replaces it.
         if (sessions[id]?.window?.busy == true) return START_NOT_STICKY
         val target = loadProfiles().firstOrNull { it.id == id }
@@ -114,7 +125,12 @@ class WidgetPressService : Service() {
         fun start(widget: Int, requestId: String, authorized: Boolean) {
             clearFeedback()
             session = requestId; widgetId = widget; authenticated = authorized
-            if (!window.tap(now(), requestId)) return
+            val timeout = PressConnectionTimeout.milliseconds(readSetting(PressConnectionTimeout.STORE_KEY))
+            if (!window.tap(now(), requestId, timeout)) return
+            if (!SharedPressQueue.begin(profile.id, requestId, SharedPressQueue.Source.WIDGET) { cancelPress(requestId) }) {
+                window.cancel(); return
+            }
+            log("Queued widget press; connection deadline ${timeout / 1_000}s")
             publish(if (ready) "Sending…" else "Connecting…")
             scheduleCheck()
             if (client == null) connect() else dispatchIfReady()
@@ -124,7 +140,8 @@ class WidgetPressService : Service() {
             log("Widget press canceled before sending; connection attempt retained")
             clearFeedback()
             publish("Canceled • connecting only")
-            scheduleCheck() // Keep the original ten-second connection deadline.
+            SharedPressQueue.finish(profile.id, session)
+            scheduleCheck() // Keep the original connection deadline.
             val owned = generation
             val canceledSession = session
             feedbackReset = Runnable {
@@ -198,7 +215,9 @@ class WidgetPressService : Service() {
                 }
                 return
             }
-            if (window.claim(now())) { scheduleCheck(); publish("Sending…"); client?.press() }
+            if (window.claim(now()) && SharedPressQueue.markDispatched(profile.id, session)) {
+                scheduleCheck(); publish("Sending…"); client?.press()
+            }
         }
         private fun finishRequest(success: Boolean, result: String) {
             if (!window.busy && !window.connectingOnly) return
@@ -226,6 +245,7 @@ class WidgetPressService : Service() {
                     else publish("Ready • ${duration.label}")
                 }.also { handler.postDelayed(it, 3_000) }
             } else end(if (wasSent) "Unable to confirm — check the device" else result)
+            SharedPressQueue.finish(profile.id, session)
         }
         fun log(value: String) = EventLog.add(this@WidgetPressService, EventLog.Kind.DIAGNOSTIC,
             "Widget ${profile.displayName}: $value", deviceId = profile.id, deviceName = profile.displayName)
@@ -248,7 +268,11 @@ class WidgetPressService : Service() {
             handler.removeCallbacks(tick)
             clearFeedback()
             closeClient()
-            PressWidgetProvider.publish(this@WidgetPressService, profile.id, status)
+            // An idle widget link may be closed while a newer dashboard request
+            // already owns this slot. Its teardown must not overwrite that UI.
+            if (SharedPressQueue[profile.id]?.let { it.id != session } != true)
+                PressWidgetProvider.publish(this@WidgetPressService, profile.id, status)
+            SharedPressQueue.finish(profile.id, session)
             if (updateService) { if (sessions.isEmpty()) stopIfIdle() else foreground() }
         }
     }
@@ -276,6 +300,7 @@ class WidgetPressService : Service() {
         return try { startForeground(261, notification.build()); true } catch (_: RuntimeException) { false }
     }
     override fun onDestroy() {
+        if (liveService === this) liveService = null
         sessions.values.toList().forEach { it.end("Tap to press", updateService = false) }
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()

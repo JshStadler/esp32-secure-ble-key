@@ -116,7 +116,17 @@ class MainActivity : ThemedActivity() {
     private var maintenanceDeviceId: String? = null
     private val presses = DevicePressRequests()
     private val pressFeedback = mutableMapOf<String, Any>()
-    private val hasPendingOperations get() = maintenanceDeviceId != null || presses.busy
+    private val hasPendingOperations get() = maintenanceDeviceId != null || presses.busy || SharedPressQueue.busy
+    private val sharedPressObserver: () -> Unit = {
+        // Widget and dashboard actions use one device slot. Yield an idle app
+        // client before the widget creates its connection.
+        profiles.forEach { profile ->
+            if (SharedPressQueue[profile.id]?.source == SharedPressQueue.Source.WIDGET &&
+                maintenanceDeviceId != profile.id && clients[profile.id]?.canRestartConnection == true) stopClient(profile.id)
+        }
+        updateAllDeviceViews()
+        mainHandler.post { if (appForeground && !isDestroyed) startForegroundClients() }
+    }
     private var maintenanceDispatched = false
     private var pendingPskValue: String? = null
     private var pendingPskOnSaved: (() -> Unit)? = null
@@ -243,6 +253,7 @@ class MainActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        SharedPressQueue.unobserve(sharedPressObserver)
         firmwarePanels.forEach { it.close() }; firmwarePanels.clear()
         initialSetupDialog?.dismiss()
         if (bluetoothReceiverRegistered) unregisterReceiver(bluetoothReceiver)
@@ -250,6 +261,10 @@ class MainActivity : ThemedActivity() {
         healthDialog?.dismiss()
         BackgroundConnectionService.finish(this, false)
         operationGeneration++
+        presses.deviceIds.forEach { id -> presses[id]?.let {
+            PressWidgetProvider.publish(this, id, if (it.dispatched) "Unable to confirm — check the device" else "Canceled before sending")
+            SharedPressQueue.finish(id, it.session)
+        } }
         presses.clear()
         maintenanceDeviceId = null
         pendingPskValue = null
@@ -262,6 +277,8 @@ class MainActivity : ThemedActivity() {
         super.onStart()
         BackgroundConnectionService.finish(this, true)
         appForeground = true
+        SharedPressQueue.observe(sharedPressObserver)
+        sharedPressObserver()
         startForegroundClients()
     }
 
@@ -579,6 +596,11 @@ class MainActivity : ThemedActivity() {
     }
 
     private fun requestPress(profile: BleDeviceProfile) {
+        val shared = SharedPressQueue[profile.id]
+        if (shared != null) {
+            if (!shared.dispatched) SharedPressQueue.cancel(profile.id, shared.id)
+            return
+        }
         if (presses[profile.id]?.dispatched == false) {
             finishOperation(profile, false, "Canceled before sending"); return
         }
@@ -604,7 +626,14 @@ class MainActivity : ThemedActivity() {
             return
         }
 
-        val request = presses.begin(profile.id, android.os.SystemClock.elapsedRealtime()) ?: return
+        val timeout = PressConnectionTimeout.milliseconds(store.get(PressConnectionTimeout.STORE_KEY))
+        val request = presses.begin(profile.id, android.os.SystemClock.elapsedRealtime(), timeout) ?: return
+        if (!SharedPressQueue.begin(profile.id, request.session, SharedPressQueue.Source.APP) {
+            if (presses[profile.id] === request) finishOperation(profile, false, "Canceled before sending")
+        }) { presses.finish(profile.id); return }
+        EventLog.add(this, EventLog.Kind.DIAGNOSTIC, "Dashboard press queued; connection deadline ${timeout / 1_000}s",
+            deviceId = profile.id, deviceName = profile.displayName)
+        PressWidgetProvider.publish(this, profile.id, "Connecting…", true, request.session)
         pressFeedback.remove(profile.id)
         runtime.uncertainOutcome = null
         updateAllDeviceViews()
@@ -612,19 +641,14 @@ class MainActivity : ThemedActivity() {
         if (runtime.ready) dispatchPress(profile)
         else {
             runtime.state = BleCarKeyClient.State.CONNECTING
-            runtime.message = "Connecting (up to 10s)… Tap Cancel to stop."
+            runtime.message = "Connecting (up to ${DurationInput.label(timeout / 1_000)})… Tap Cancel to stop."
             updateDeviceView(profile.id)
             ensureClient(profile)
         }
         mainHandler.postDelayed({
-            if (presses[profile.id] === request)
-                finishOperation(profile, false, if (request.dispatched)
-                    "Unable to confirm — check the device" else "Not sent — connection timed out")
-        }, PendingButtonPress.RESULT_TIMEOUT_MS)
-        mainHandler.postDelayed({
             if (presses[profile.id] === request && !request.dispatched)
                 finishOperation(profile, false, "Not sent — connection timed out")
-        }, PendingButtonPress.CONNECTION_TIMEOUT_MS)
+        }, timeout)
     }
 
     private fun dispatchPress(profile: BleDeviceProfile) {
@@ -634,9 +658,16 @@ class MainActivity : ThemedActivity() {
             finishOperation(profile, false, "Not sent — connection timed out")
             return
         }
+        if (!SharedPressQueue.markDispatched(profile.id, request.session)) {
+            finishOperation(profile, false, "Not sent — request no longer queued"); return
+        }
+        PressWidgetProvider.publish(this, profile.id, "Sending…", true)
         runtimes.getValue(profile.id).message = "Pressing…"
         updateDeviceView(profile.id)
         clients[profile.id]?.press()
+        mainHandler.postDelayed({
+            if (presses[profile.id] === request) finishOperation(profile, false, "Unable to confirm — check the device")
+        }, request.resultDelay(android.os.SystemClock.elapsedRealtime()))
     }
 
     private fun listenerFor(profile: BleDeviceProfile, generation: Int) = object : BleCarKeyClient.Listener {
@@ -740,6 +771,8 @@ class MainActivity : ThemedActivity() {
         val runtime = runtimes.getValue(profile.id)
         runtime.message = message
         runtime.uncertainOutcome = if (message.startsWith("Unable to confirm")) message else null
+        PressWidgetProvider.publish(this, profile.id, if (success) "Pressed" else message)
+        SharedPressQueue.finish(profile.id, completed.session)
         updateAllDeviceViews()
 
         EventLog.add(
@@ -941,11 +974,18 @@ class MainActivity : ThemedActivity() {
     }
 
     private fun ensureClient(profile: BleDeviceProfile, forceScan: Boolean = false) {
+        if (SharedPressQueue[profile.id]?.source == SharedPressQueue.Source.WIDGET) return
+        if (clients[profile.id]?.isRunning == false) {
+            EventLog.add(this, EventLog.Kind.DIAGNOSTIC, "Discarding stopped BLE client before reconnect",
+                deviceId = profile.id, deviceName = profile.displayName)
+            stopClient(profile.id)
+        }
         if (!appForeground || !authenticated || !hasPermissions() || clients.containsKey(profile.id) ||
             BluetoothAvailability.read(this, bluetoothManager) != BluetoothAvailability.AVAILABLE) return
         if (store.get(pskJournalKey(profile)) != null && pendingPskValue == null) return
         val runtime = runtimes.getValue(profile.id)
         if (runtime.psk.isEmpty()) return
+        WidgetPressService.releaseIdleConnection(profile.id)
         runtime.state = BleCarKeyClient.State.CONNECTING
         runtime.message = "Connecting..."
         updateDeviceView(profile.id)
@@ -997,11 +1037,14 @@ class MainActivity : ThemedActivity() {
         val views = deviceViews[deviceId] ?: return
         val connected = runtime.state == BleCarKeyClient.State.CONNECTED
         val pendingTap = presses[deviceId]?.dispatched == false
+        val shared = SharedPressQueue[deviceId]
         views.statusText.text = when {
+            shared?.source == SharedPressQueue.Source.WIDGET ->
+                if (shared.dispatched) "Sending widget press…" else "Widget press queued • connecting…"
             bluetoothAvailability != BluetoothAvailability.AVAILABLE ->
                 listOfNotNull(bluetoothAvailability.message, runtime.uncertainOutcome).joinToString("\n")
             runtime.uncertainOutcome != null -> runtime.uncertainOutcome
-            pendingTap -> "Connecting (up to 10s)…"
+            pendingTap -> "Connecting (up to ${DurationInput.label(presses[deviceId]!!.connectionTimeoutMs / 1_000)})…"
             connected && (maintenanceDeviceId == deviceId || presses[deviceId] != null) -> runtime.message
             connected && runtime.deviceState != null -> "${runtime.deviceState} • Connected"
             runtime.deviceState != null -> "${runtime.message}\nLast state: ${runtime.deviceState}"
@@ -1018,8 +1061,8 @@ class MainActivity : ThemedActivity() {
                 else -> colors.muted
             },
         )
-        val busy = maintenanceDeviceId != null || presses[deviceId] != null
-        val cancellable = presses[deviceId]?.dispatched == false
+        val busy = maintenanceDeviceId != null || presses[deviceId] != null || shared != null
+        val cancellable = shared?.dispatched == false || presses[deviceId]?.dispatched == false
         views.actionButton.text = if (cancellable) "Cancel" else "Press"
         views.actionButton.isEnabled = bluetoothAvailability == BluetoothAvailability.AVAILABLE && (!busy || cancellable)
         views.actionButton.alpha = if (views.actionButton.isEnabled) 1f else 0.5f
@@ -1650,11 +1693,13 @@ class MainActivity : ThemedActivity() {
             setPadding(0, dp(8), 0, dp(8))
         }
         var selectedDuration = BackgroundConnectionDuration.fromSaved(store.get(BackgroundConnectionDuration.STORE_KEY))
+        var selectedPressTimeout = PressConnectionTimeout.milliseconds(store.get(PressConnectionTimeout.STORE_KEY)) / 1_000
         lateinit var settingsDialog: AlertDialog
         val persistSettings = {
             requireAuthentication = authSwitch.isChecked
             store.put("require_auth", requireAuthentication.toString())
             store.put(BackgroundConnectionDuration.STORE_KEY, selectedDuration.name)
+            store.put(PressConnectionTimeout.STORE_KEY, selectedPressTimeout.toString())
         }
         options.addView(authSwitch)
         options.addView(sectionLabel("Appearance"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
@@ -1669,16 +1714,32 @@ class MainActivity : ThemedActivity() {
             val choices = BackgroundConnectionDuration.entries
             AppAppearance.dialog(this)
                 .setTitle("Background connection duration")
-                .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOf(selectedDuration)) { dialog, index ->
-                    selectedDuration = choices[index]
-                    durationButton.text = "Background connections: ${selectedDuration.label}"
+                .setSingleChoiceItems((choices.map { it.label } + "Custom…").toTypedArray(),
+                    choices.indexOf(selectedDuration).let { if (it < 0) choices.size else it }) { dialog, index ->
                     dialog.dismiss()
+                    if (index < choices.size) {
+                        selectedDuration = choices[index]
+                        durationButton.text = "Background connections: ${selectedDuration.label}"
+                    } else showDurationEditor("Background connection duration", (selectedDuration.milliseconds / 1_000).coerceAtLeast(1)) {
+                        selectedDuration = BackgroundConnectionDuration.custom(it)
+                        durationButton.text = "Background connections: ${selectedDuration.label}"
+                    }
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
         }
         options.addView(durationButton, LinearLayout.LayoutParams(-1, -2))
         options.addView(text("Applies after leaving the app and after each confirmed widget press. Shorter durations reduce background Bluetooth use. An operation already in progress is allowed to finish.", 12f, false),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        lateinit var pressTimeoutButton: Button
+        pressTimeoutButton = primaryButton("Queued press timeout: ${DurationInput.label(selectedPressTimeout)}") {
+            showDurationEditor("Queued press connection timeout", selectedPressTimeout, 10) {
+                selectedPressTimeout = it
+                pressTimeoutButton.text = "Queued press timeout: ${DurationInput.label(it)}"
+            }
+        }
+        options.addView(pressTimeoutButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        options.addView(text("How long a new app or widget press may wait to connect. Expiry cancels an unsent press. Active requests keep the duration they started with.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         options.addView(sectionLabel("Devices"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         options.addView(primaryButton("Add device") {
@@ -1713,6 +1774,39 @@ class MainActivity : ThemedActivity() {
             }
             .create()
         settingsDialog.show()
+    }
+
+    private fun showDurationEditor(title: String, seconds: Long, defaultSeconds: Long? = null, onSaved: (Long) -> Unit) {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(12))
+        }
+        val minutes = seconds % 60 == 0L
+        val amount = EditText(this).apply {
+            hint = "Duration"; contentDescription = "Duration amount"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((if (minutes) seconds / 60 else seconds).toString())
+            setTextColor(colors.text); setHintTextColor(colors.muted)
+        }
+        val units = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, arrayOf("Seconds", "Minutes"))
+            contentDescription = "Duration unit"
+            setSelection(if (minutes) 1 else 0)
+        }
+        layout.addView(amount); layout.addView(units)
+        layout.addView(text("Enter a whole number from 1 second to 24 hours.", 13f, false))
+        val builder = AppAppearance.dialog(this).setTitle(title).setView(layout)
+            .setNegativeButton("Cancel", null).setPositiveButton("Use duration", null)
+        if (defaultSeconds != null) builder.setNeutralButton("Default (${DurationInput.label(defaultSeconds)})") { _, _ -> onSaved(defaultSeconds) }
+        val dialog = builder.create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val selected = DurationInput.seconds(amount.text.toString(), units.selectedItemPosition == 1)
+                if (selected == null) amount.error = "Use 1–86400 seconds or 1–1440 minutes"
+                else { onSaved(selected); dialog.dismiss() }
+            }
+        }
+        dialog.show()
     }
 
     private fun showAppearanceSettings() {
@@ -1776,7 +1870,7 @@ class MainActivity : ThemedActivity() {
                 val runtime = runtimes.getValue(profile.id)
                 SupportDeviceInfo(if (profile.type == BleDeviceType.CAR) "Standalone" else "ESPHome",
                     runtime.state.name, runtime.ready, runtime.autoConnect, lastDeviceHealth[profile.id])
-            }, android.os.SystemClock.elapsedRealtime())
+            }, android.os.SystemClock.elapsedRealtime(), PressConnectionTimeout.milliseconds(store.get(PressConnectionTimeout.STORE_KEY)))
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Remote Key support summary", summary))
         toast("Support summary copied")
     }

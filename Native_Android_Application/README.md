@@ -77,13 +77,29 @@ the direct-address shortcut while preserving any explicitly configured target
 address. Neither action is allowed during a pending press, key change, radio
 write, firmware selection or firmware transfer, and neither sends a press.
 
-App Settings provides **Background connections: Off / 30 seconds / 2 minutes**.
-Existing installations default to two minutes. The deadline uses elapsed time,
+App Settings provides **Background connections: Off / 30 seconds / 2 minutes / Custom**.
+Custom durations accept a whole number of seconds or minutes, from one second to
+24 hours. Existing installations default to two minutes. The deadline uses elapsed time,
 including screen-off sleep. An already-started operation or open firmware picker
 is allowed to finish; the original deadline is not extended after it finishes.
 Off disconnects on leaving the app unless such an operation is active. Returning
 to the app cancels the old lease. These are phone connection preferences, not
 changes to the ESP advertising or sleep configuration.
+
+**Queued press timeout** independently controls how long a new dashboard or widget
+press may wait for a connection. Its default remains ten seconds; custom durations
+use the same seconds/minutes input and limits. Each request captures its deadline
+when queued. Changing settings or opening the app never extends an existing request.
+Expiry revokes an unsent press, and a late connection cannot send it. A press sent
+near a longer custom deadline still has time to receive its confirmation.
+
+Dashboard and widget presses share one live request slot per device. Opening the
+app during a widget connection shows **Widget press queued** and **Cancel**; while
+the command is sending, further presses are disabled. Cancel revokes that original
+unsent request. Widget taps likewise cannot queue a second press behind a dashboard
+request. Independent devices retain independent slots. App and widget connections
+yield idle links during handoff so they do not compete for the same ESP connection.
+Requests are held only in memory and are never replayed after process restart.
 
 Widgets use the same saved duration after each confirmed press. Another confirmed
 widget press restarts that widget connection's deadline; Off disconnects immediately
@@ -92,7 +108,7 @@ failure/uncertainty is red. Confirmation lasts three seconds before the widget
 returns to its device name and ready status (or idle when Off).
 Tapping a widget again while it shows **Wait… / Connecting…** cancels that unsent
 request immediately, without an authentication prompt, while continuing the connection
-attempt within its original ten-second deadline. **Link… / Connect only** means
+attempt within its original configured deadline. **Link… / Connect only** means
 the device is connecting without a queued button press. On connection, the saved
 background duration starts (Off disconnects immediately). A new explicit tap can
 request another press, including while connecting; canceled requests are never replayed.
@@ -127,7 +143,7 @@ Only the matching named asset for each family is selected.
 
 A button tapped while connecting stays pending after **Home** or **Recent apps**
 is pressed. The background service retains the connection attempt and sends the
-press once ready, within the original ten-second connection deadline. This also
+press once ready, within the original configured connection deadline. This also
 works with background connections set to Off: the active operation, including its
 receipt, may finish before disconnecting. Returning to the app does not resend it.
 Cancel, Bluetooth off, closing/removing the app task, or activity/process teardown
@@ -138,6 +154,14 @@ state, connection preferences, and last collected health firmware/signal data
 labelled with snapshot age. It does not connect or refresh health on its own.
 Missing readings are labelled, and PSKs, names, BLE addresses, locations and logs
 are excluded. Device health Refresh collects a new snapshot for the summary.
+
+For a connection failure, open **Logs → Diagnostics**, select the device and export
+the relevant entries before the 24-hour retention window expires. Logs include GATT
+status codes, MTU/service discovery, the stage at failure, direct-address versus
+scan mode, and retry timing. Queued requests log their connection deadline. The app
+also discards a stopped client before reconnecting instead of letting its presence
+block a fresh client. Logs survive closing the app; Copy support summary supplements
+them with both duration preferences but does not include the diagnostic trace.
 
 Normal PSK changes require the existing PSK. Car changes
 securely update the car ESP over BLE and save the phone copy only after the ESP

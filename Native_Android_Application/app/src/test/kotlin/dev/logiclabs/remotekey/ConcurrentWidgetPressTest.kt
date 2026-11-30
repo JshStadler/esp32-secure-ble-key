@@ -21,6 +21,125 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ConcurrentWidgetPressTest {
+    private fun withDashboard(profile: BleDeviceProfile, test: (MainActivity, android.widget.Button) -> Unit) {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val activity = controller.get()
+        fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        fun set(owner: Any, name: String, value: Any) = field(owner, name).set(owner, value)
+        try {
+            set(activity, "authenticated", true); set(activity, "initialSetupPending", false)
+            @Suppress("UNCHECKED_CAST")
+            val profiles = field(activity, "profiles").get(activity) as MutableList<BleDeviceProfile>
+            profiles.clear(); profiles.add(profile)
+            val runtimeType = MainActivity::class.java.declaredClasses.single { it.simpleName == "DeviceRuntime" }
+            val runtime = runtimeType.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+            set(runtime, "psk", "0123456789abcdef0123456789abcdef")
+            @Suppress("UNCHECKED_CAST")
+            val runtimes = field(activity, "runtimes").get(activity) as MutableMap<String, Any>
+            runtimes[profile.id] = runtime
+            val ui = MainActivity::class.java.getDeclaredMethod("buildUi").apply { isAccessible = true }.invoke(activity) as android.view.View
+            activity.setContentView(ui)
+            @Suppress("UNCHECKED_CAST")
+            val views = field(activity, "deviceViews").get(activity) as Map<String, Any>
+            val button = field(views.getValue(profile.id), "actionButton").get(views.getValue(profile.id)) as android.widget.Button
+            test(activity, button)
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun openingDashboardShowsWidgetQueueAndNeverCreatesASecondPress() = withService { service, intent, connections ->
+        service.onStartCommand(intent(BleDeviceProfiles.CAR, "shared-widget"), 0, 1)
+        withDashboard(BleDeviceProfiles.CAR) { activity, button ->
+            assertEquals("Cancel", button.text)
+            val contents = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+            fun texts(view: android.view.View): List<String> = if (view is android.view.ViewGroup)
+                (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
+                else if (view is android.widget.TextView) listOf(view.text.toString()) else emptyList()
+            assertTrue(texts(contents).any { it.contains("Widget press queued") })
+            val link = connections.getValue("car")
+            link.ready()
+            assertFalse(button.isEnabled)
+            assertEquals(1, link.presses)
+            button.performClick() // Even a stale click cannot authorize a second command.
+            link.ready()
+            assertEquals(1, link.presses)
+            link.complete()
+            assertNull(SharedPressQueue["car"])
+        }
+    }
+
+    @Test fun dashboardCanCancelWidgetQueueAndLateReadyCannotSend() = withService { service, intent, connections ->
+        service.onStartCommand(intent(BleDeviceProfiles.CAR, "shared-cancel"), 0, 1)
+        withDashboard(BleDeviceProfiles.CAR) { _, button ->
+            assertEquals("Cancel", button.text)
+            button.performClick()
+            assertNull(SharedPressQueue["car"])
+            connections.getValue("car").ready()
+            assertEquals(0, connections.getValue("car").presses)
+        }
+    }
+
+    @Test fun widgetCannotQueueBehindDashboardAndCanCancelItsSpecificPendingRequest() = withService { service, intent, connections ->
+        withDashboard(BleDeviceProfiles.CAR) { _, button ->
+            button.performClick()
+            val pending = SharedPressQueue["car"]!!
+            assertEquals(SharedPressQueue.Source.APP, pending.source)
+            service.onStartCommand(intent(BleDeviceProfiles.CAR, "duplicate-widget"), 0, 1)
+            assertTrue(connections.isEmpty())
+            assertSame(pending, SharedPressQueue["car"])
+            service.onStartCommand(WidgetPressService.cancellationIntent(service, "car", pending.id), 0, 2)
+            assertNull(SharedPressQueue["car"])
+            assertEquals("Press", button.text)
+        }
+    }
+
+    @Test fun customWidgetWaitAndIdleLeaseUseSeparateSettings() = withService { service, intent, connections ->
+        val previous = service.readSetting
+        service.readSetting = { when (it) {
+            PressConnectionTimeout.STORE_KEY -> "60"
+            BackgroundConnectionDuration.STORE_KEY -> BackgroundConnectionDuration.custom(75).name
+            else -> previous(it)
+        } }
+        service.onStartCommand(intent(BleDeviceProfiles.CAR, "custom-duration"), 0, 1)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+        assertNotNull(SharedPressQueue["car"])
+        val link = connections.getValue("car")
+        link.ready(); link.complete()
+        assertEquals(1, link.presses)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(74))
+        assertFalse(link.stopped)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertTrue(link.stopped)
+    }
+
+    @Test fun dashboardTakesOverIdleWidgetLinkWithoutHidingItsNewQueueAndClearsItOnTeardown() = withService { service, intent, connections ->
+        service.onStartCommand(intent(BleDeviceProfiles.CAR, "warm-widget"), 0, 1)
+        val old = connections.getValue("car")
+        old.ready(); old.complete()
+        withDashboard(BleDeviceProfiles.CAR) { _, button ->
+            button.performClick()
+            assertTrue(old.stopped)
+            assertEquals(SharedPressQueue.Source.APP, SharedPressQueue["car"]!!.source)
+            assertTrue(PressWidgetProvider.isBusy("car"))
+            assertEquals("Connecting…", PressWidgetProvider.currentMessage("car"))
+        }
+        assertNull(SharedPressQueue["car"])
+        assertFalse(PressWidgetProvider.isBusy("car"))
+    }
+
+    @Test fun backgroundDashboardYieldsItsIdleClientBeforeWidgetConnects() = withService { service, intent, connections ->
+        withDashboard(BleDeviceProfiles.CAR) { activity, button ->
+            button.performClick(); button.performClick()
+            val clientsField = MainActivity::class.java.getDeclaredField("clients").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val client = (clientsField.get(activity) as Map<String, BleCarKeyClient>).getValue("car")
+            MainActivity::class.java.getDeclaredMethod("onPause").apply { isAccessible = true }.invoke(activity)
+            MainActivity::class.java.getDeclaredMethod("onStop").apply { isAccessible = true }.invoke(activity)
+            service.onStartCommand(intent(BleDeviceProfiles.CAR, "background-widget"), 0, 1)
+            assertFalse(client.isRunning)
+            connections.getValue("car").ready()
+            assertEquals(1, connections.getValue("car").presses)
+        }
+    }
     private class FakeConnection(val listener: BleCarKeyClient.Listener) : WidgetPressService.Connection {
         var stopped = false
         var presses = 0

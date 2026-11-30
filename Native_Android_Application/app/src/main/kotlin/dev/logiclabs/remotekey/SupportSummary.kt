@@ -8,12 +8,14 @@ data class SupportDeviceInfo(val kind: String, val state: String, val ready: Boo
 
 object SupportSummary {
     fun format(version: String, build: Int, androidApi: Int, bluetooth: String,
-        duration: BackgroundConnectionDuration, devices: List<SupportDeviceInfo>, now: Long): String = buildString {
+        duration: BackgroundConnectionDuration, devices: List<SupportDeviceInfo>, now: Long,
+        pressTimeoutMs: Long = PendingButtonPress.CONNECTION_TIMEOUT_MS): String = buildString {
         appendLine("Remote Key support summary")
         appendLine("App version: $version (build $build)")
         appendLine("Android API: $androidApi")
         appendLine("Bluetooth: $bluetooth")
         appendLine("Background connections: ${duration.label}")
+        appendLine("Queued press timeout: ${DurationInput.label(pressTimeoutMs / 1_000)}")
         appendLine("Device count: ${devices.size}")
         devices.forEachIndexed { index, device ->
             appendLine()

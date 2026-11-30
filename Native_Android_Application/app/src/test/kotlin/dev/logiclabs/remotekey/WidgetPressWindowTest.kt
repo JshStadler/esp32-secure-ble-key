@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WidgetPressWindowTest {
+    @Test fun customConnectionDeadlineAndReceiptWaitAreIndependentOfWarmLease() {
+        val w = WidgetPressWindow()
+        w.tap(0, "custom", 90_000)
+        assertNull(w.timeout(89_999))
+        assertTrue(w.claim(89_999))
+        assertNull(w.timeout(90_000))
+        assertEquals(8_000, w.nextCheckDelay(89_999))
+        assertNotNull(w.timeout(97_999))
+        w.complete(98_000, 75_000)
+        assertFalse(w.expired(172_999))
+        assertTrue(w.expired(173_000))
+        w.tap(200_000, "expired", 2_000)
+        assertNotNull(w.timeout(202_000))
+        assertFalse(w.claim(202_000))
+    }
+
+    @Test fun cancelingCustomWaitKeepsItsOriginalDeadline() {
+        val w = WidgetPressWindow()
+        w.tap(1_000, "cancel", 60_000)
+        assertTrue(w.cancelPending("cancel"))
+        assertNull(w.timeout(60_999))
+        assertNotNull(w.timeout(61_000))
+        assertFalse(w.claim(61_001))
+    }
     @Test fun aSecondTapBeforeDispatchRevokesTheCommandEvenIfTheConnectionThenBecomesReady() {
         val w = WidgetPressWindow()
         w.tap(0, "request-a")
