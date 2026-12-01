@@ -1,5 +1,5 @@
 <h1>Remote Key Privacy Policy</h1>
-<p>Last updated: 29 October 2026</p>
+<p>Last updated: 1 December 2026</p>
 <p>Remote Key (Android application ID <b>dev.logiclabs.remotekey</b>) is provided by Logic-Labs. This policy explains how the app handles information when you use it to control compatible Bluetooth Low Energy (BLE) devices.</p>
 <p>For privacy questions, requests, or support, email <a href="mailto:info@6675162.xyz">info@6675162.xyz</a>.</p>
 
@@ -17,6 +17,7 @@
 <p>This information supports device authentication and control, reconnection, troubleshooting, and your operation history. Device names and logs may identify your equipment or activity; choose names and share logs accordingly.</p>
 
 <h2>Permissions and authentication</h2>
+<p><b>Optional car-radio preparation:</b> if you enable it, Android monitors the car radio you approve as a companion device. When that radio disconnects, Remote Key can connect to your selected standalone ESP for your configured background duration. This does not queue or send a button press. The radio identity, selected ESP address, and event state are stored in encrypted app-private settings; Android also stores the companion association. You can disable this feature in App Settings to remove the association without unpairing the radio. Removing the selected ESP card also disables it. No background-location permission or continuous location tracking is used for this feature.</p>
 <p><b>Bluetooth / Nearby devices:</b> used to discover and communicate with your configured BLE equipment. On Android 11 and earlier, Android also requires location permission for BLE discovery; granting that permission does not turn on operation-location recording.</p>
 <p><b>Location:</b> operation-location recording is off by default and can be enabled separately for each device. If enabled and permission is granted, the app requests a location when that device is triggered. This is not continuous location tracking, and the app does not request background-location permission. Android location services may use GPS or a network-based provider under your phone's settings.</p>
 <p><b>Notifications and foreground service:</b> the app can keep existing BLE connections ready for a short period after you leave it and while an active operation or firmware transfer completes. A foreground-service notification describes this work. On Android 13 and later, notification-drawer visibility requires your optional notification permission. Declining it does not disable BLE control.</p>

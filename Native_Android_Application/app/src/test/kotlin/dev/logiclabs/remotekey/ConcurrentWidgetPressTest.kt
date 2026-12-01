@@ -111,19 +111,51 @@ class ConcurrentWidgetPressTest {
         assertTrue(link.stopped)
     }
 
-    @Test fun dashboardTakesOverIdleWidgetLinkWithoutHidingItsNewQueueAndClearsItOnTeardown() = withService { service, intent, connections ->
+    @Test fun dashboardReusesIdleWidgetLinkAndDisplaysTheSharedSendingSlot() = withService { service, intent, connections ->
         service.onStartCommand(intent(BleDeviceProfiles.CAR, "warm-widget"), 0, 1)
         val old = connections.getValue("car")
         old.ready(); old.complete()
         withDashboard(BleDeviceProfiles.CAR) { _, button ->
             button.performClick()
-            assertTrue(old.stopped)
+            assertFalse(old.stopped)
             assertEquals(SharedPressQueue.Source.APP, SharedPressQueue["car"]!!.source)
             assertTrue(PressWidgetProvider.isBusy("car"))
-            assertEquals("Connecting…", PressWidgetProvider.currentMessage("car"))
+            assertEquals("Sending…", PressWidgetProvider.currentMessage("car"))
+            assertFalse(button.isEnabled)
+            old.ready()
+            assertEquals(2, old.presses) // One widget tap followed by one explicit dashboard tap.
+            old.complete()
         }
         assertNull(SharedPressQueue["car"])
         assertFalse(PressWidgetProvider.isBusy("car"))
+    }
+
+    @Test fun openingAppShowsRadioPreparedConnectionAndReusesItWithoutAnAutomaticPress() = withService { service, _, connections ->
+        val profile = BleDeviceProfiles.CAR
+        val config = RadioPreparationConfig(7, "AA:BB:CC:DD:EE:01", "Radio", profile.id, "AA:BB:CC:DD:EE:02")
+        val previous = service.readSetting
+        service.readSetting = { if (it == profile.addressStoreKey) config.espAddress else previous(it) }
+        service.readRadioConfig = { config }
+        service.readRadioEvent = { "radio-test" }
+        service.claimRadioEvent = { SystemClock.elapsedRealtime() }
+        service.onStartCommand(Intent(service, WidgetPressService::class.java).setAction(WidgetPressService.PREPARE_RADIO)
+            .putExtra("radio_config", config.encode()).putExtra("radio_event", "radio-test"), 0, 1)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_500))
+        val link = connections.getValue(profile.id)
+        link.ready()
+        withDashboard(profile) { activity, button ->
+            shadowOf(Looper.getMainLooper()).idle()
+            val clients = MainActivity::class.java.getDeclaredField("clients").apply { isAccessible = true }.get(activity) as Map<*, *>
+            assertTrue(clients.isEmpty())
+            assertEquals("Ready • connection only", BackgroundDeviceConnections[profile.id]?.message)
+            assertEquals("Press", button.text)
+            assertEquals(0, link.presses)
+            button.performClick()
+            assertEquals(1, link.presses)
+            assertEquals(SharedPressQueue.Source.APP, SharedPressQueue[profile.id]?.source)
+            link.complete()
+        }
+        assertFalse(link.stopped)
     }
 
     @Test fun backgroundDashboardYieldsItsIdleClientBeforeWidgetConnects() = withService { service, intent, connections ->

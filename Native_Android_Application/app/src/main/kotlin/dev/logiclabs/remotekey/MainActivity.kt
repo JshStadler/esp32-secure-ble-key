@@ -127,6 +127,10 @@ class MainActivity : ThemedActivity() {
         updateAllDeviceViews()
         mainHandler.post { if (appForeground && !isDestroyed) startForegroundClients() }
     }
+    private val backgroundConnectionObserver: () -> Unit = {
+        updateAllDeviceViews()
+        mainHandler.post { if (appForeground && !isDestroyed) startForegroundClients() }
+    }
     private var maintenanceDispatched = false
     private var pendingPskValue: String? = null
     private var pendingPskOnSaved: (() -> Unit)? = null
@@ -254,6 +258,7 @@ class MainActivity : ThemedActivity() {
 
     override fun onDestroy() {
         SharedPressQueue.unobserve(sharedPressObserver)
+        BackgroundDeviceConnections.unobserve(backgroundConnectionObserver)
         firmwarePanels.forEach { it.close() }; firmwarePanels.clear()
         initialSetupDialog?.dismiss()
         if (bluetoothReceiverRegistered) unregisterReceiver(bluetoothReceiver)
@@ -278,6 +283,7 @@ class MainActivity : ThemedActivity() {
         BackgroundConnectionService.finish(this, true)
         appForeground = true
         SharedPressQueue.observe(sharedPressObserver)
+        BackgroundDeviceConnections.observe(backgroundConnectionObserver)
         sharedPressObserver()
         startForegroundClients()
     }
@@ -625,6 +631,9 @@ class MainActivity : ThemedActivity() {
             toast("Another BLE action is already running")
             return
         }
+
+        // An explicit authenticated tap can reuse the prepared connection and its queue.
+        if (WidgetPressService.requestDashboardPress(profile.id, authenticated)) return
 
         val timeout = PressConnectionTimeout.milliseconds(store.get(PressConnectionTimeout.STORE_KEY))
         val request = presses.begin(profile.id, android.os.SystemClock.elapsedRealtime(), timeout) ?: return
@@ -985,7 +994,11 @@ class MainActivity : ThemedActivity() {
         if (store.get(pskJournalKey(profile)) != null && pendingPskValue == null) return
         val runtime = runtimes.getValue(profile.id)
         if (runtime.psk.isEmpty()) return
-        WidgetPressService.releaseIdleConnection(profile.id)
+        if (BackgroundDeviceConnections[profile.id] != null) {
+            if (maintenanceDeviceId == profile.id || healthDeviceId == profile.id || forceScan)
+                WidgetPressService.releaseIdleConnection(profile.id)
+            if (BackgroundDeviceConnections[profile.id] != null) return
+        }
         runtime.state = BleCarKeyClient.State.CONNECTING
         runtime.message = "Connecting..."
         updateDeviceView(profile.id)
@@ -993,6 +1006,10 @@ class MainActivity : ThemedActivity() {
         clientGenerations[profile.id] = generation
         val client = BleCarKeyClient(this, bluetoothManager, profile, listenerFor(profile, generation))
         clients[profile.id] = client
+        BackgroundDeviceConnections.registerAppClient(profile.id, widgetConnectionOwner,
+            canYield = { presses[profile.id] == null && maintenanceDeviceId != profile.id &&
+                healthDeviceId != profile.id && !firmwarePickerActive && client.canRestartConnection },
+            release = { stopClient(profile.id) })
         client.start(runtime.psk, runtime.cachedAddress ?: profile.defaultAddress, runtime.preferCached && !forceScan)
     }
 
@@ -1004,6 +1021,7 @@ class MainActivity : ThemedActivity() {
         if (!requireBluetoothAvailable()) return false
         if (runtimes.getValue(profile.id).psk.isEmpty()) { toast("Set this device's PSK first"); return false }
         if (store.get(pskJournalKey(profile)) != null) { toast("Recover the interrupted PSK change first"); return false }
+        WidgetPressService.releaseIdleConnection(profile.id)
         stopClient(profile.id)
         EventLog.add(this, EventLog.Kind.DIAGNOSTIC, if (rescan) "Manual rescan requested" else "Manual reconnect requested",
             deviceId = profile.id, deviceName = profile.displayName)
@@ -1014,6 +1032,7 @@ class MainActivity : ThemedActivity() {
     }
 
     private fun stopClient(deviceId: String) {
+        BackgroundDeviceConnections.unregisterAppClient(deviceId, widgetConnectionOwner)
         PressWidgetProvider.connection(this, deviceId, widgetConnectionOwner, false)
         clientGenerations[deviceId] = (clientGenerations[deviceId] ?: 0) + 1
         clients.remove(deviceId)?.stop(true)
@@ -1035,16 +1054,20 @@ class MainActivity : ThemedActivity() {
     private fun updateDeviceView(deviceId: String) {
         val runtime = runtimes[deviceId] ?: return
         val views = deviceViews[deviceId] ?: return
-        val connected = runtime.state == BleCarKeyClient.State.CONNECTED
+        val background = BackgroundDeviceConnections[deviceId]
+        val connected = runtime.state == BleCarKeyClient.State.CONNECTED || background?.connected == true
         val pendingTap = presses[deviceId]?.dispatched == false
         val shared = SharedPressQueue[deviceId]
         views.statusText.text = when {
             shared?.source == SharedPressQueue.Source.WIDGET ->
                 if (shared.dispatched) "Sending widget press…" else "Widget press queued • connecting…"
+            shared != null && presses[deviceId] == null ->
+                if (shared.dispatched) "Sending press…" else "Press queued • connecting…"
             bluetoothAvailability != BluetoothAvailability.AVAILABLE ->
                 listOfNotNull(bluetoothAvailability.message, runtime.uncertainOutcome).joinToString("\n")
             runtime.uncertainOutcome != null -> runtime.uncertainOutcome
             pendingTap -> "Connecting (up to ${DurationInput.label(presses[deviceId]!!.connectionTimeoutMs / 1_000)})…"
+            background != null -> background.message
             connected && (maintenanceDeviceId == deviceId || presses[deviceId] != null) -> runtime.message
             connected && runtime.deviceState != null -> "${runtime.deviceState} • Connected"
             runtime.deviceState != null -> "${runtime.message}\nLast state: ${runtime.deviceState}"
@@ -1054,6 +1077,7 @@ class MainActivity : ThemedActivity() {
             when {
                 bluetoothAvailability != BluetoothAvailability.AVAILABLE -> colors.warning
                 connected -> colors.success
+                background != null -> colors.warning
                 runtime.state == BleCarKeyClient.State.SCANNING || runtime.state == BleCarKeyClient.State.CONNECTING ||
                     runtime.state == BleCarKeyClient.State.RETRYING -> colors.warning
                 runtime.message == "Command completed" -> colors.success
@@ -1637,6 +1661,7 @@ class MainActivity : ThemedActivity() {
     private fun updateProfile(profile: BleDeviceProfile, name: String, address: String?) {
         val index = profiles.indexOfFirst { it.id == profile.id }
         if (index < 0) return
+        WidgetPressService.releaseIdleConnection(profile.id)
         val updated = profile.copy(displayName = name, defaultAddress = address)
         if (profile.defaultAddress != address) lastDeviceHealth.remove(profile.id)
         profiles[index] = updated
@@ -1654,6 +1679,12 @@ class MainActivity : ThemedActivity() {
     }
 
     private fun removeDevice(profile: BleDeviceProfile) {
+        WidgetPressService.releaseIdleConnection(profile.id)
+        val radioSettings = RadioPreparationSettings(store)
+        radioSettings.config()?.takeIf { it.profileId == profile.id }?.let { config ->
+            radioSettings.clear()
+            RadioPreparationMonitoring.stopAssociation(this, config)
+        }
         stopClient(profile.id)
         profiles.removeAll { it.id == profile.id }
         runtimes.remove(profile.id)
@@ -1729,7 +1760,7 @@ class MainActivity : ThemedActivity() {
                 .show()
         }
         options.addView(durationButton, LinearLayout.LayoutParams(-1, -2))
-        options.addView(text("Applies after leaving the app and after each confirmed widget press. Shorter durations reduce background Bluetooth use. An operation already in progress is allowed to finish.", 12f, false),
+        options.addView(text("Applies after leaving the app, after each confirmed widget press, and from a selected car radio disconnect. Shorter durations reduce background Bluetooth use. An operation already in progress is allowed to finish.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         lateinit var pressTimeoutButton: Button
         pressTimeoutButton = primaryButton("Queued press timeout: ${DurationInput.label(selectedPressTimeout)}") {
@@ -1741,6 +1772,13 @@ class MainActivity : ThemedActivity() {
         options.addView(pressTimeoutButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         options.addView(text("How long a new app or widget press may wait to connect. Expiry cancels an unsent press. Active requests keep the duration they started with.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        options.addView(primaryButton("Car radio connection preparation") {
+            persistSettings()
+            settingsDialog.dismiss()
+            authenticate("Authenticate to configure car radio automation") { ok ->
+                if (ok) startActivity(Intent(this, RadioPreparationActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         options.addView(sectionLabel("Devices"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         options.addView(primaryButton("Add device") {
             persistSettings()
@@ -1900,6 +1938,7 @@ class MainActivity : ThemedActivity() {
     }
 
     private fun savePsk(profile: BleDeviceProfile, value: String, restartClient: Boolean = true) {
+        WidgetPressService.releaseIdleConnection(profile.id)
         store.putDurable(profile.pskStoreKey, value)
         runtimes.getValue(profile.id).psk = value
         if (restartClient) {

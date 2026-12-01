@@ -38,6 +38,7 @@ about local storage, optional locations, exports, and deletion.
 - Continuous Connecting/Reconnecting card status across retry stages, with detailed stages retained in Diagnostics
 - Cards and settings buttons that grow with Android font/display scaling, with stacked actions when space is limited
 - Per-device home-screen press widgets on Android 12+, colour/status feedback and a reusable connection window that follows the app's background duration setting
+- Opt-in car-radio disconnect preparation on Android 13+: connect to a selected standalone ESP without queuing or sending a press
 - Independent encrypted PSK and address settings for each device
 - Authenticated live Open/Closed/Opening/Closing gate state while connected
 - API-v2 HMAC-SHA256 authentication for both Car and Gate
@@ -100,6 +101,45 @@ unsent request. Widget taps likewise cannot queue a second press behind a dashbo
 request. Independent devices retain independent slots. App and widget connections
 yield idle links during handoff so they do not compete for the same ESP connection.
 Requests are held only in memory and are never replayed after process restart.
+The dashboard can reuse an idle widget or radio-prepared connection for an explicit
+press; its queued/sending state remains shared with widgets.
+
+### Car radio disconnect preparation
+
+On Android 13 or later, open **App Settings → Car radio connection preparation**.
+Pair the radio in Android Bluetooth settings first, select it from the paired
+devices and select an existing standalone ESP card. Set that card's PSK and connect
+once to learn its address (or configure its address explicitly). Approve Android's
+companion-device association when prompted. No Samsung Routine is required.
+
+Android monitors the approved radio association, so no continuously polling app
+service is needed. After the selected radio connects and subsequently disconnects,
+Remote Key starts a notification-backed BLE connection attempt to the selected
+ESP. A brief reconnect cancels preparation before BLE starts; a later reconnect
+also closes an automatic session. Bluetooth being turned off, unrelated radios,
+stale events from another boot, and duplicate event deliveries do not start a session.
+
+The connection window uses **App Settings → Background connections**, including a
+custom seconds/minutes duration. It starts at the radio disconnect, includes time
+spent connecting, and is not extended by readiness or retries. **Off** skips
+automatic preparation. Automatic sessions never authorize or queue a press. Opening
+the app shows the same connection; an explicit authenticated app/widget tap can
+reuse it, with the normal press timeout and post-press background duration.
+The notification's **Disconnect** action ends preparation. Active commands,
+firmware transfers, key changes and app device-health work are protected from
+automatic takeover. Diagnostics records radio-trigger and connection lifecycle
+events, with no ESP key in those messages.
+
+Use **Disable radio automation** to clear the setting and remove Android's
+association (the radio remains paired normally). Removing the selected ESP card
+also disables monitoring. After changing its address, reselect the ESP in setup.
+Force-stopping Remote Key prevents background operation until the app is opened
+again. After restarting the phone, unlock it and let the radio connect before a
+disconnect can trigger preparation. On Samsung, keep Remote Key out of **Deep
+sleeping apps** if events are delayed. Allow notifications to see the connection
+and its Disconnect action. Actual Samsung background delivery and the radio/ESP
+handoff still need verification on a physical phone; unit tests cannot validate
+OEM power management or BLE radio behavior.
 
 Widgets use the same saved duration after each confirmed press. Another confirmed
 widget press restarts that widget connection's deadline; Off disconnects immediately
@@ -209,7 +249,8 @@ action from rebuilding the BLE connection during OTA.
 
 ## Build
 
-Use JDK 17 and the included wrapper:
+Use JDK 21 and the included wrapper (Android 16 Robolectric tests require Java 21;
+the app still compiles to Java 17 bytecode):
 
 ```powershell
 $env:JAVA_HOME = 'C:\path\to\jdk-17'
