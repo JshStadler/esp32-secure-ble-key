@@ -14,6 +14,7 @@ jobs:
       - run: python tools/provision_car_test.py
       - run: python tools/psk2_vectors.py
       - run: python tools/gate_session_test.py
+      - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined ESPHome_Gate_Firmware/tests/car_presence_test.cpp -o /tmp/car-presence-test && /tmp/car-presence-test
       - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I. ESPHome_Gate_Firmware/tests/gate_session_test.cpp -o /tmp/gate-session-test && /tmp/gate-session-test
       - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -IESPHome_Gate_Firmware/tests/stubs -IESPHome_Gate_Firmware/components/gate_ble_signal ESPHome_Gate_Firmware/tests/gate_ble_signal_test.cpp -o /tmp/gate-signal-test && /tmp/gate-signal-test
       - run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -IESP32-C3_Firmware/main ESP32-C3_Firmware/tests/psk_key_policy_test.c -o /tmp/psk-policy-test && /tmp/psk-policy-test

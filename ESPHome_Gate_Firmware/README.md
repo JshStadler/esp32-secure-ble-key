@@ -18,7 +18,7 @@ or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
 
 Copy the complete `ESPHome_Gate_Firmware` directory from the release. Keep
 `centurion-d5-evo-ble-v3.yaml`, `gate_mac.h`, `key_v3.h`, `access_v3.h`,
-`access_esp_v3.h` and `components/gate_ble_signal/` together. Use ESPHome
+`access_esp_v3.h`, `car_presence_v3.h` and `components/gate_ble_signal/` together. Use ESPHome
 2026.10.0, your own `secrets.yaml` and the [upgrade order](../UPGRADE_V3.md).
 Changing the owner PSK requires a recompile. Changing a guest does not.
 
@@ -27,10 +27,41 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.1.1-access` and
+After boot, logs must show `gate-ble-v3.1.2-presence` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
+
+## Car presence in Home Assistant
+
+Gate 3.1.2 works with the existing Car advertisement. Set `car_ble_address`
+in your private YAML to the Bluetooth address in Android car card settings.
+Use the colon-separated form, for example `"AA:BB:CC:DD:EE:FF"`. The
+repository template leaves this blank. An empty or malformed address
+disables scanning. The gate never needs the car key.
+
+Open the Centurion device in Home Assistant.
+
+| Entity | Meaning |
+| --- | --- |
+| Car home | Presence after two matching public advertisements at least one second apart within 90 seconds. Away after five minutes of scanning without a match. |
+| Car presence monitoring | Turn off to stop scanning immediately. The switch preference survives reboot. |
+| Car presence status | Checking, Monitoring, Paused, Disabled or Set car BLE address. |
+| Car BLE signal | Smoothed RSSI in dBm. Becomes unknown after 90 seconds without a match, at the next 30-second refresh. |
+| Car last seen | Seconds since a matching packet, sampled every 30 seconds. Unknown until a sighting. |
+
+The gate listens passively for 10 ms per 320 ms while idle, after the first
+15 seconds of boot. A gate BLE connection pauses scans until eight seconds
+after the last disconnect. Gate firmware uploads also pause them. Long
+pauses invalidate presence after five minutes. A phone that keeps its gate
+connection open can therefore prevent updates. No sighting is saved to flash.
+
+This is an estimate of radio visibility. Walls, radio congestion, loss of
+car power and a car using all three BLE connections can look like departure.
+The public address and service UUID can be imitated. Never trigger a gate or
+unlock action from presence alone. For timing comparisons, alternate the
+monitoring switch off and on at the same distance and compare multiple cold
+connections and verified presses using the app diagnostics.
 
 ## Home Assistant access management
 
@@ -38,6 +69,18 @@ Keep the native API encryption key private. Treat users and automations
 allowed to call the ESPHome management action as gate administrators. A
 BLE guest credential alone cannot call that action. Limit access in your
 Home Assistant deployment before enabling control for other users.
+
+For a new device, choose **Manage access → Add device** on the owner's
+Android phone while connected to Gate. Give each watch or phone a name,
+such as `Sam watch`. A watch gets an independently generated key to paste
+into Connect IQ once. A phone exchanges QR codes or the same text and
+derives a key. Select **Pending** to finish pairing now and activate later
+in HA, or **Approve** to allow presses immediately.
+
+The directory uses four short text entities to fit all 16 devices into HA
+state strings. The numbers identify guest slots. For example, `2 Sam watch
+(pending)` appears in the first page. To activate it use slot 2, operation
+`approve` and the current revision. Do not enter the owner key in HA.
 
 **BLE Access 1 to 4** through **BLE Access 13 to 16** show slot, name and
 status. **BLE Guest count** includes suspended and pending slots.

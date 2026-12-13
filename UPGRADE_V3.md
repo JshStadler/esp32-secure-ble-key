@@ -42,7 +42,8 @@ installed board.** A blank board needs separate provisioning.
 Copy the entire [ESPHome configuration](ESPHome_Gate_Firmware/README.md)
 to your ESPHome project, retaining the relative paths of the headers and
 `components` directory. Keep your own `secrets.yaml` alongside the YAML.
-Check the controller name, static address, board and pins against your
+Set `car_ble_address` to the Car card’s Bluetooth address for optional passive
+presence. Check the controller name, static address, board and pins against your
 installation. Only `ble_psk` is used as the BLE owner key. The former
 `ble_psk2` and other static guest slots are retired. Existing guest keys
 must be replaced through Manage access. Review any automations that used
@@ -57,7 +58,7 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.1.1-access` after restart. The gate must be compiled locally
+`gate-ble-v3.1.2-presence` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone

@@ -2,7 +2,11 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.1.1-access"
+  gate_ble_build: "gate-ble-v3.1.2-presence"
+
+  # Set to the public Bluetooth address on the Android Car card.
+  # Empty disables scanning. Never enter the owner PSK here.
+  car_ble_address: ""
 
   # Gate LED pulse-meter decoder tuning. pulse_meter captures rising edges
   # in its ISR path; the shared binary sensor is only used to determine the
@@ -32,6 +36,7 @@ esphome:
     - <esp_timer.h>
     - key_v3.h
     - gate_mac.h
+    - car_presence_v3.h
     - access_v3.h
     - access_esp_v3.h
   on_boot:
@@ -40,7 +45,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.1,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.2,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -124,7 +129,9 @@ esphome:
                      esp_err_to_name(default_result), esp_err_to_name(advertising_result));
     - priority: -100
       then:
-        - lambda: id(access_changed).execute(0);
+        - lambda: |-
+            id(access_changed).execute(0);
+            car_monitor.configure("${car_ble_address}", id(car_tracking).state);
         - text_sensor.template.publish:
             id: ble_firmware_build
             state: "${gate_ble_build}"
@@ -172,6 +179,12 @@ api:
 ota:
   - platform: esphome
     encryption:
+    on_begin:
+      then:
+        - lambda: id(gate_updating) = true;
+    on_error:
+      then:
+        - lambda: id(gate_updating) = false;
 
 wifi:
   ssid: !secret wifi_ssid
@@ -200,6 +213,10 @@ web_server:
     type: digest
 
 globals:
+  - id: gate_updating
+    type: bool
+    restore_value: false
+    initial_value: 'false'
   - id: gate_principal
     type: 'std::array<uint8_t, 5>'
     initial_value: '{0}'
@@ -294,6 +311,28 @@ esp32_ble:
   connection_timeout: 20s
   max_connections: 5
 
+# At most 10 ms per 320 ms while idle. Never solicit a scan response,
+# reserve a client slot or initiate a connection to the car.
+esp32_ble_tracker:
+  id: car_scanner
+  scan_parameters:
+    active: false
+    continuous: false
+    duration: 120s
+    interval: 320ms
+    window: 10ms
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            if (x.get_address_type() != BLE_ADDR_TYPE_PUBLIC) return;
+            static const auto car_service = esphome::esp32_ble::ESPBTUUID::from_raw("a1b2c3d4-e5f6-7890-abcd-ef1234567890");
+            for (const auto &uuid : x.get_service_uuids()) {
+              if (uuid != car_service) continue;
+              char mac[18];
+              car_monitor.observe(esp_timer_get_time()/1000, x.address_str_to(mac), x.get_rssi());
+              break;
+            }
+
 external_components:
   - source:
       type: local
@@ -312,6 +351,8 @@ esp32_ble_server:
   max_clients: 5
   on_connect:
     - lambda: |-
+        car_monitor.pause(esp_timer_get_time()/1000);
+        if (id(car_scanner).scan_running()) id(car_scanner).stop_scan();
         int slot = -1;
         for (size_t i = 0; i < id(gate_ble_conn_ids).size(); ++i) {
           if (id(gate_ble_conn_ids)[i] == 65535) {
@@ -340,6 +381,7 @@ esp32_ble_server:
                  static_cast<unsigned>(id), slot);
   on_disconnect:
     - lambda: |-
+        car_monitor.pause(esp_timer_get_time()/1000);
         for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
           if (id(gate_ble_conn_ids)[slot] == id) {
             id(gate_access_replies)[slot].clear();
@@ -562,6 +604,11 @@ event:
       - guest_16_press
 
 binary_sensor:
+  - platform: template
+    id: car_home
+    name: "Car home"
+    device_class: presence
+    icon: mdi:car
   - platform: gpio
     pin:
       number: ${bell_pin}
@@ -817,6 +864,17 @@ button:
     icon: "mdi:walk"
 
 switch:
+  - platform: template
+    id: car_tracking
+    name: "Car presence monitoring"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_off_action:
+      - lambda: |-
+          if (id(car_scanner).scan_running()) id(car_scanner).stop_scan();
+          car_monitor.enable(false);
+          id(car_home).invalidate_state();
   - platform: gpio
     pin:
       number: ${relay_4_pin}
@@ -841,6 +899,11 @@ cover:
     optimistic: false
 
 text_sensor:
+  - platform: template
+    id: car_monitor_status
+    name: "Car presence status"
+    entity_category: diagnostic
+    update_interval: never
   - platform: template
     id: gate_access_a
     name: "BLE Access 1 to 4"
@@ -889,6 +952,26 @@ text_sensor:
     name: "Status"
 
 sensor:
+  - platform: template
+    name: "Car BLE signal"
+    entity_category: diagnostic
+    device_class: signal_strength
+    unit_of_measurement: "dBm"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      int dbm = car_monitor.signal(esp_timer_get_time()/1000);
+      return dbm == 127 ? NAN : float(dbm);
+  - platform: template
+    name: "Car last seen"
+    entity_category: diagnostic
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      int64_t last = car_monitor.last_seen();
+      return last < 0 ? NAN : float((esp_timer_get_time()/1000 - last)/1000);
   # ISR-backed movement decoder. pulse_meter measures the interval between
   # rising edges, so 100-200 ms ON/OFF closing flashes produce a much higher
   # pulses/min value than the 200-400 ms opening flashes.
@@ -1052,6 +1135,27 @@ sensor:
 # Absolute authentication deadline: public reads never extend it. Keep session
 # slots reserved until on_disconnect, so late writes cannot reuse a closing slot.
 interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          const int64_t now = esp_timer_get_time()/1000;
+          auto &monitor = car_monitor;
+          monitor.enable(id(car_tracking).state);
+          bool connected = false;
+          for (auto conn : id(gate_ble_conn_ids)) if (conn != 65535) connected = true;
+          const bool allowed = monitor.permitted(now, connected) && !id(gate_updating);
+          if (allowed) id(car_scanner).start_scan_if_idle();
+          else if (id(car_scanner).scan_running()) id(car_scanner).stop_scan();
+          monitor.tick(now, allowed && id(car_scanner).scan_running());
+          const auto current = monitor.state();
+          if (current == CarPresence::UNKNOWN) {
+            if (id(car_home).has_state()) id(car_home).invalidate_state();
+          } else {
+            const bool home = current == CarPresence::HOME;
+            if (!id(car_home).has_state() || id(car_home).state != home) id(car_home).publish_state(home);
+          }
+          const auto mode = monitor.status();
+          if (id(car_monitor_status).state != mode) id(car_monitor_status).publish_state(mode);
   - interval: 2s
     then:
       - lambda: |-
