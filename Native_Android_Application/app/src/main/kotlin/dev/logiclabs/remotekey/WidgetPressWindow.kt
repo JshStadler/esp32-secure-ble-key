@@ -13,6 +13,7 @@ internal class WidgetPressWindow {
         private set
     var connectingOnly = false
         private set
+    fun elapsed(now: Long) = now - started
     val busy get() = press != null
     val dispatched get() = busy && sent
     val cancellationId get() = requestId?.takeIf { busy && !sent }

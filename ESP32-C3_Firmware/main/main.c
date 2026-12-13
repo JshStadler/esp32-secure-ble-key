@@ -65,7 +65,7 @@
 #include "psa/crypto.h"
 #include "psk_update.h"
 #include "psk_key_policy.h"
-#include "../../ESPHome_Gate_Firmware/key_v3.h"
+#include "../../ESPHome_Gate_Firmware/access_esp_v3.h"
 
 /* BLE TX power control (NimBLE on C3) */
 #include "esp_bt.h"
@@ -259,6 +259,10 @@ static const ble_uuid128_t ota_status_uuid =
  * Globals
  * ============================================================ */
 
+static const ble_uuid128_t access_uuid =
+    UUID128_INIT(0x9d,0x78,0x56,0x34,0x12,0xef,0xcd,0xab,
+                 0x90,0x78,0xf6,0xe5,0xd4,0xc3,0xb2,0xa1);
+
 static char    current_psk[MAX_PSK_LEN + 1];
 /* GATT attribute handles (populated by NimBLE after registration) */
 static uint16_t challenge_val_handle;
@@ -294,6 +298,9 @@ typedef struct {
     uint16_t conn_handle;
     bool     in_use;
     bool     authenticated;
+    uint8_t  principal;
+    bool     access_ready;
+    uint8_t  access_reply[RK_RESPONSE];
     bool     closing;
     uint8_t  nonce[NONCE_LEN];
     int64_t  connected_at;
@@ -304,7 +311,6 @@ typedef struct {
 } client_state_t;
 
 static client_state_t clients[MAX_CONNECTIONS];
-static key_history_t history;
 static struct ble_npl_event receipt_button_event;
 static void receipt_button_complete(struct ble_npl_event *event);
 
@@ -778,9 +784,9 @@ static void ota_reboot_callback(void *arg) {
     restart_with_reason(REBOOT_OTA);
 }
 
-static bool ota_client_is_authenticated(uint16_t conn_handle) {
+static bool owner_session(uint16_t conn_handle) {
     int slot = find_client_by_handle(conn_handle);
-    return slot >= 0 && clients[slot].authenticated;
+    return slot >= 0 && clients[slot].authenticated && !clients[slot].closing && clients[slot].principal == 0;
 }
 
 static bool ota_verify_start_auth(uint16_t conn_handle, uint32_t image_size,
@@ -917,9 +923,10 @@ static void request_ota_connection_params(uint16_t conn_handle) {
     }
 }
 
-static bool start_pulse(void *unused) {
-    (void)unused;
-    return press_remote_button();
+static bool start_pulse(void *principal) {
+    if (!press_remote_button()) return false;
+    rk_db.last_ms[*(const uint8_t *)principal] = now_ms();
+    return true;
 }
 
 static void process_command(uint16_t handle, const uint8_t request[33]) {
@@ -927,9 +934,12 @@ static void process_command(uint16_t handle, const uint8_t request[33]) {
     if (slot < 0 || clients[slot].closing || clients[slot].auth_failures >= 5) return;
     uint8_t nonce[16], reply[19];
     memcpy(nonce, clients[slot].nonce, sizeof(nonce));
-    bool valid = key_verify(compute_hmac, current_psk, COMMAND_DEVICE_BINDING, request, nonce);
-    generate_nonce_for_slot(slot, true);
+    uint8_t principal = request[1];
+    const char *key = rk_select(&rk_db, current_psk, principal);
+    bool valid = (!clients[slot].authenticated || clients[slot].principal == principal) &&
+        key && key_verify(compute_hmac, key, COMMAND_DEVICE_BINDING, request, nonce);
     if (!valid) {
+        generate_nonce_for_slot(slot, false);
         clients[slot].authenticated = false;
         set_status(handle, "ERR:AUTH");
         if (++clients[slot].auth_failures >= 5) {
@@ -938,12 +948,46 @@ static void process_command(uint16_t handle, const uint8_t request[33]) {
         }
         return;
     }
+    clients[slot].principal = principal;
     mark_authenticated(handle);
     mark_ble_activity();
-    uint8_t result = key_execute(&history, now_ms(), 0, request, start_pulse, NULL);
-    if (key_reply(compute_hmac, current_psk, COMMAND_DEVICE_BINDING, request, nonce, result, reply))
+    uint8_t result = key_execute(&rk_history, now_ms(), principal, request, start_pulse, &principal);
+    if (key_reply(compute_hmac, key, COMMAND_DEVICE_BINDING, request, nonce, result, reply, clients[slot].nonce)) {
         set_auth_result(handle, reply);
-    else set_status(handle, "ERR:CRYPTO");
+    } else {
+        generate_nonce_for_slot(slot, false);
+        set_status(handle, "ERR:CRYPTO");
+    }
+}
+
+static int chr_access_registry(uint16_t handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    if (!owner_session(handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
+    int slot = find_client_by_handle(handle);
+    client_state_t *client = &clients[slot];
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR && client->access_ready)
+        return os_mbuf_append(ctxt->om, client->access_reply, RK_RESPONSE) == 0
+            ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR || ota_session.active) return BLE_ATT_ERR_UNLIKELY;
+    client->access_ready = false;
+    uint8_t packet[RK_REQUEST], changed = 0;
+    if (OS_MBUF_PKTLEN(ctxt->om) != sizeof(packet) ||
+        os_mbuf_copydata(ctxt->om, 0, sizeof(packet), packet)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    invalidate_split_cmd_for(handle);
+    client->access_ready = rk_admin(compute_hmac, current_psk, COMMAND_DEVICE_BINDING,
+        client->nonce, packet, now_ms(), client->access_reply, &changed);
+    generate_nonce_for_slot(slot, false);
+    if (changed && !rk_db.entries[changed].state) key_forget(&rk_history, changed);
+    if (changed && rk_db.entries[changed].state != RK_ACTIVE) {
+        for (int i = 0; i < MAX_CONNECTIONS; ++i) {
+            if (!clients[i].in_use || clients[i].principal != changed) continue;
+            clients[i].closing = true;
+            clients[i].authenticated = false;
+            invalidate_split_cmd_for(clients[i].conn_handle);
+            ble_gap_terminate(clients[i].conn_handle, BLE_ERR_CONN_TERM_LOCAL);
+        }
+    }
+    return client->access_ready ? 0 : BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
 }
 
 /* ============================================================
@@ -1092,6 +1136,7 @@ static int chr_access_command_pt2(uint16_t conn_handle, uint16_t attr_handle,
 /* PSK2 keeps its own authenticated envelope on the key update handle. */
 static int chr_access_psk_update(uint16_t conn_handle, uint16_t attr_handle,
                                  struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    if (!owner_session(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
     int slot = ensure_client_slot(conn_handle);
     if (slot < 0) return BLE_ATT_ERR_UNLIKELY;
@@ -1180,8 +1225,11 @@ static int chr_access_identity(uint16_t conn_handle, uint16_t attr_handle,
                                struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
     int slot = find_client_by_handle(conn_handle);
-    if (slot < 0 || !clients[slot].authenticated || clients[slot].closing) {
-        return os_mbuf_append(ctxt->om, CAR_IDENTITY, sizeof(CAR_IDENTITY) - 1) == 0
+    if (slot < 0 || clients[slot].closing) return BLE_ATT_ERR_UNLIKELY;
+    if (!clients[slot].authenticated || clients[slot].principal) {
+        // Android can start PROVE directly from this connection-specific read.
+        return os_mbuf_append(ctxt->om, clients[slot].nonce, NONCE_LEN) == 0 &&
+            os_mbuf_append(ctxt->om, CAR_IDENTITY, sizeof(CAR_IDENTITY) - 1) == 0
             ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     const esp_app_desc_t *app = esp_app_get_description();
@@ -1225,15 +1273,15 @@ static int chr_access_identity(uint16_t conn_handle, uint16_t attr_handle,
 
 static int chr_access_ota_status(uint16_t conn_handle, uint16_t attr_handle,
                                  struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    if (!owner_session(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
     return os_mbuf_append(ctxt->om, ota_status_str, strlen(ota_status_str)) == 0
         ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
-/* RCP1 is fragmented into <=18-byte writes and a 19-byte authenticated read,
- * so the same protocol works on Android and Garmin's default ATT MTU. */
 static int chr_access_ota_control(uint16_t conn_handle, uint16_t attr_handle,
                                   struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    if (!owner_session(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
 
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
@@ -1324,7 +1372,7 @@ static int chr_access_ota_control(uint16_t conn_handle, uint16_t attr_handle,
             set_ota_status(conn_handle, "ERR:OTA_SIZE");
             return 0;
         }
-        if (!ota_client_is_authenticated(conn_handle) ||
+        if (!owner_session(conn_handle) ||
             !ota_verify_start_auth(conn_handle, image_size, payload + 5, payload + 37)) {
             set_ota_status(conn_handle, "ERR:OTA_AUTH");
             return 0;
@@ -1421,6 +1469,7 @@ static int chr_access_ota_control(uint16_t conn_handle, uint16_t attr_handle,
 
 static int chr_access_ota_data(uint16_t conn_handle, uint16_t attr_handle,
                                struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    if (!owner_session(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
     if (!ota_session.active || ota_session.conn_handle != conn_handle) {
@@ -1528,6 +1577,11 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                 .access_cb  = chr_access_ota_status,
                 .val_handle = &ota_status_val_handle,
                 .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+            },
+            {
+                .uuid       = &access_uuid.u,
+                .access_cb  = chr_access_registry,
+                .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
             },
             { 0 }, /* Terminator */
         },
@@ -1909,7 +1963,7 @@ static void maintain_ble_state(void) {
             (nimble_count >= MAX_CONNECTIONS || ble_gap_adv_active()));
 
         /* ---- Hard restart (unconditional, guards against long-running drift) ---- */
-        if (now > (int64_t)HARD_RESTART_SEC * 1000 && !ota_session.active && !button_busy && !key_history_active(&history, now)) {
+        if (now > (int64_t)HARD_RESTART_SEC * 1000 && !ota_session.active && !button_busy && !key_history_active(&rk_history, now)) {
             LOG_E(TAG, "Hard restart after %d hours", HARD_RESTART_SEC / 3600);
             restart_with_reason(REBOOT_DAILY);
         }
@@ -2017,6 +2071,7 @@ void app_main(void) {
 
     /* ---- Load PSK ---- */
     load_psk();
+    rk_load();
     load_radio_config();
 
     /* ---- Init NimBLE ---- */

@@ -27,7 +27,9 @@ internal class KeyExchange(
         require(op == PROVE || op == PRESS || op == QUERY)
         require(id.size == 16 && nonce.size == 16 && key.isNotEmpty())
     }
-    private val prefix = byteArrayOf(op) + id
+    private val prefix = byteArrayOf(op) + id.copyOf().apply { this[0] = AccessProtocol.slot(key).toByte() }
+    private var next: ByteArray? = null
+    val nextChallenge get() = if (written) next?.copyOf() else null
     private val body = byteArrayOf(0) + profile.securityBinding.toByteArray() + byteArrayOf(0) + prefix + nonce
     private var written = false
     private var verified: Int? = null
@@ -45,8 +47,9 @@ internal class KeyExchange(
             else -> result == ACCEPTED || result == BUSY || result == 0
         }
         if (!valid) return false
-        val tag = CarKeyProtocol.hmac("BLEKEY-V3-ACK".toByteArray() + body + value[2], key).copyOf(16)
-        if (!MessageDigest.isEqual(tag, value.copyOfRange(3, 19))) return false
+        val tag = CarKeyProtocol.hmac("BLEKEY-V3-ACK".toByteArray() + body + value[2], key)
+        if (!MessageDigest.isEqual(tag.copyOf(16), value.copyOfRange(3, 19))) return false
+        next = tag.copyOfRange(16, 32)
         verified = result
         return true
     }

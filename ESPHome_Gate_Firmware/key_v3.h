@@ -43,12 +43,22 @@ static inline bool key_verify(key_mac_t mac, const char *key, const char *bindin
 
 static inline bool key_reply(key_mac_t mac, const char *key, const char *binding,
                              const uint8_t request[33], const uint8_t nonce[16],
-                             uint8_t result, uint8_t reply[19]) {
+                             uint8_t result, uint8_t reply[19], uint8_t next[16]) {
     uint8_t digest[32];
     if (!key_tag(mac, key, binding, request, nonce, true, result, digest)) return false;
     reply[0] = KEY_REPLY; reply[1] = request[0]; reply[2] = result;
     memcpy(reply + 3, digest, 16);
+    // Commit the unused half only after authenticating this exact request.
+    memcpy(next, digest + 16, 16);
     return true;
+}
+
+// A new holder of a recycled slot must not inherit the previous holder's receipts.
+static inline void key_forget(key_history_t *history, uint8_t principal) {
+    for (int i = 0; i < KEY_SLOTS; ++i) {
+        if (history->records[i].principal == principal)
+            memset(&history->records[i], 0, sizeof(history->records[i]));
+    }
 }
 
 static inline bool key_history_active(const key_history_t *history, int64_t now) {

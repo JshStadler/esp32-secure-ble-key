@@ -1,10 +1,23 @@
-# Install Remote Key 3.0
+# Install Remote Key 3.1
 
 **Update the controllers first, then the phone and watch.** Version 3 changes
 the BLE commands on both ends. Plan for an interruption while the versions
 differ. Keep a working physical remote and a copy of each device key available.
 Finish any pending car key change before upgrading. Keep your old firmware
 and clients together in case you need to revert.
+
+Skip version 3.0 and install the matched 3.1 set directly. The initial
+challenge format and per-device keys changed. Do not mix builds.
+
+**Check who knows the old secret before upgrading.** The car's saved PSK
+and the gate's `ble_psk` become their respective owner credentials. If either
+was shared, including with a previous watch, generate separate random
+32-character hex owner keys in your password manager. Change the Car PSK on
+the car and app together using the existing Android app before upgrading if
+available. Otherwise change it immediately after upgrading, before sharing
+access. Set the private Gate owner key in `secrets.yaml` before compiling.
+Remove old owner secrets from watches and other clients. Anyone with the
+owner PSK can restore owner access.
 
 The paths below are relative to the extracted release. `SHA256SUMS` lists
 the files and their hashes. No private signing keys or device credentials
@@ -14,7 +27,7 @@ are supplied.
 
 For a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
 the same firmware signing key, use the **existing** Android app's local
-firmware picker. Select `Car/BLE-Car-Key-v3.0.0-signed-ota.bin` only. Keep
+firmware picker. Select `Car/BLE-Car-Key-v3.1.0-signed-ota.bin` only. Keep
 power stable throughout the transfer and for at least two minutes after
 restart. The old app will lose authentication once the new image starts.
 Use the new app in step 3 to verify the running version before retrying.
@@ -29,9 +42,11 @@ installed board.** A blank board needs separate provisioning.
 Copy the entire [ESPHome configuration](ESPHome_Gate_Firmware/README.md)
 to your ESPHome project, retaining the relative paths of the headers and
 `components` directory. Keep your own `secrets.yaml` alongside the YAML.
-Check the controller name, static address, board, pins and key slots against
-your installation. The supplied YAML references both `ble_psk` and
-`ble_psk2`. Use the existing values for active slots.
+Check the controller name, static address, board and pins against your
+installation. Only `ble_psk` is used as the BLE owner key. The former
+`ble_psk2` and other static guest slots are retired. Existing guest keys
+must be replaced through Manage access. Review any automations that used
+the old event names. See the [Home Assistant setup](ESPHome_Gate_Firmware/README.md).
 
 With ESPHome 2026.10.0, run these commands from the configuration directory
 or use the ESPHome dashboard to validate and install.
@@ -42,33 +57,72 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.0.0-receipts` after restart. The gate must be compiled locally
+`gate-ble-v3.1.0-access` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone
 
-Install `Android/Remote-Key-v3.0.0.apk` over the current Remote Key release
+Install `Android/Remote-Key-v3.1.0.apk` over the current Remote Key release
 without clearing app data. The AAB is for store distribution. On a fresh
 install, grant Bluetooth access and add a Standalone device for Car and an
 ESPHome device for Gate. Check the selected device and key for each card.
 Saving a key and authenticating a device do not press the remote.
 
 Open the car's device settings and refresh device health. Confirm firmware
-`3.0.0` and **Validated** after startup. If the bootloader reverted to an
+`3.1.0` and **Validated** after OTA startup. A first USB flash may show **Initial / USB installation**. If the bootloader reverted to an
 earlier version, use USB recovery or a compatible old client. Check that the
 gate card shows the expected controller state.
 
-## 4. Watch
+## 4. Share press access
+
+Open the controller's settings on the owner's Android phone, tap **Manage
+access**, confirm device authentication and tap **Add device**. Connect
+within BLE range. A controller supports one recoverable owner PSK and 16
+named guest slots. A slot is separate from the number of active connections.
+
+- **Android phone** — On the guest phone, add the correct controller type
+  and tap **Join with QR code** in the initial PSK dialog. On the owner's
+  phone choose **Pair an Android phone**, name it and scan the guest's code.
+  Approve the request. On the guest phone tap **Scan approval**, scan the
+  owner's response and save. Scan directly from each other's screens.
+  Both codes carry public information. No PSK is typed or shown. Keep both
+  apps in the foreground and complete the exchange within three minutes.
+- **Garmin** — Choose **Create a Garmin watch key**, name the watch and
+  approve. Save the complete 37-character key, including the `RKnn-` prefix,
+  while shown. Issue a different key for each watch and controller.
+- **Pending** saves the credential disabled. Finish the same QR exchange
+  or watch setup, then approve the named entry when ready. A gate entry
+  can also be approved in Home Assistant. Refresh or reconnect afterwards.
+  An unknown nearby device cannot add itself to the list.
+
+Tap an entry to rename, suspend, resume or permanently revoke it. Check the
+controller's refreshed list after an interruption. If the key or approval
+screen was lost after saving, revoke that entry and create a new one.
+Last press times are held in RAM and reset at restart. Removing a phone
+card, unpairing a watch or changing the owner PSK does not revoke other
+credentials. Revoke unwanted entries explicitly. All copies of a guest
+key share its permissions. Disconnecting cannot undo a pulse already sent.
+
+**Lost owner phone** — Install Remote Key on a new phone, add the same
+controller type, and enter the owner PSK from your password manager.
+No other owner's approval is required. Rotate that owner PSK if the previous
+phone is lost or compromised. For Car use **Change PSK on ESP and app**.
+For Gate update `ble_psk` and reflash. Review the access list for unknown
+entries. The car must be in Bluetooth range for changes to take effect.
+There is no online password reset.
+
+## 5. Install on Garmin
 
 The two Garmin apps can coexist. The `.iq` packages are for Connect IQ
 distribution. For USB sideloading, copy only the matching model's `.prg`
 files to `GARMIN/APPS` on the watch. For example, a Forerunner 265 takes
-`Garmin/Car-fr265.prg` and `Garmin/Gate-fr265.prg`. Check the PSK setting
-for each app and sync. The builds contain no usable default PSK. If your
-sideload does not expose app settings, use a settings-capable Connect IQ
-installation to provision the key.
+`Garmin/Car-fr265.prg` and `Garmin/Gate-fr265.prg`. In Garmin Connect
+or Connect IQ paste each generated watch key into its matching app's
+**Watch key (press only)** setting and sync. Never enter the owner PSK.
+If USB sideloading does not expose app settings, use a settings-capable
+Connect IQ installation to provision the key.
 
-## 5. Check each remote
+## 6. Check each remote
 
 1. Confirm the phone and watch connect to the intended controller. Check
    that opening the app and saving a key produce no output.
@@ -81,5 +135,12 @@ installation to provision the key.
    It does not prove that the car locked or that the gate finished moving.
    If the app shows an unconfirmed result, check the physical state before
    deciding whether to press again. Recovery only queries the original ID.
+5. Test suspension while the guest is connected. Verify the session ends
+   and pressing is refused. Resume and reconnect. Revoke the test key,
+   reboot the controller and confirm it stays revoked. Confirm the owner
+   and other guests still work.
+6. Compare cold and ready presses in **Logs → Diagnostics**. Check link,
+   services, verified exchange and tap-to-result times on the same device
+   and at the same distance. Check power separately on the installed board.
 
 See [the protocol](PROTOCOL.md) for the recovery window and its limits.

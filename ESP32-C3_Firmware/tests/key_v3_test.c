@@ -25,7 +25,7 @@ static int calls;
 static bool pulse(void *allowed) { calls++; return allowed != NULL; }
 
 int main(void) {
-    uint8_t nonce[16], reply[19], packet[33];
+    uint8_t nonce[16], reply[19], next[16], packet[33];
     const char *key = "synthetic-review-key";
     for (int i = 0; i < 16; ++i) nonce[i] = i + 16;
     for (size_t i = 0; i < sizeof(vectors)/sizeof(*v); ++i) {
@@ -33,7 +33,9 @@ int main(void) {
         assert(key_verify(mac, key, v->binding, v->packet, nonce));
         assert(!key_verify(mac, "", v->binding, v->packet, nonce));
         assert(!key_verify(mac, key, "wrong", v->packet, nonce));
-        assert(key_reply(mac, key, v->binding, v->packet, nonce, v->result, reply));
+        assert(key_reply(mac, key, v->binding, v->packet, nonce, v->result, reply, next));
+        assert(!memcmp(next, v->reply_mac+16, 16));
+        assert(!key_verify(mac, key, v->binding, v->packet, next));
         assert(!memcmp(reply, v->reply, sizeof(reply)));
         for (int n = 0; n < 33; ++n) {
             memcpy(packet, v->packet, 33);
@@ -62,6 +64,11 @@ int main(void) {
     packet[1] = KEY_SLOTS;
     assert(key_execute(&history, 33000, 0, packet, pulse, packet) == KEY_FULL);
     assert(calls == KEY_SLOTS + 1 && key_history_active(&history, 33000));
+    key_forget(&history, 0);
+    assert(!key_history_active(&history, 32000));
+    packet[0] = KEY_QUERY;
+    packet[1] = 0;
+    assert(key_execute(&history, 32000, 0, packet, pulse, packet) == KEY_UNKNOWN);
     puts("v3 request, reply, history and recovery checks passed");
     return 0;
 }

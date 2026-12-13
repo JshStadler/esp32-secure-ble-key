@@ -12,8 +12,8 @@ android {
         applicationId = "dev.logiclabs.remotekey"
         minSdk = 24
         targetSdk = 36
-        versionCode = 51
-        versionName = "3.0.0"
+        versionCode = 52
+        versionName = "3.1.0"
         manifestPlaceholders["appLabel"] = "Remote Key"
     }
 
@@ -57,6 +57,8 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 }
 
 dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.activity:activity:1.12.4")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment:1.8.9")

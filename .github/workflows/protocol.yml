@@ -20,6 +20,8 @@ jobs:
       - run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -I. -IESP32-C3_Firmware/main ESP32-C3_Firmware/main/psk_update.c ESP32-C3_Firmware/tests/psk2_test.c -lmbedcrypto -o /tmp/psk2-test && /tmp/psk2-test
       - run: python tools/nvs_test.py
       - run: python tools/key_v3_test.py
+      - run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -I. ESP32-C3_Firmware/tests/access_v3_test.c -o /tmp/access && /tmp/access
+      - run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -I. -IESP32-C3_Firmware/tests/stubs ESP32-C3_Firmware/tests/access_crypto_test.c -lmbedcrypto -o /tmp/access-crypto && /tmp/access-crypto
       - run: python tools/button_test.py
       - run: gcc -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -I. -IESP32-C3_Firmware/main ESP32-C3_Firmware/tests/button_timer_test.c -o /tmp/button-timer-test && /tmp/button-timer-test
       - run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -IESP32-C3_Firmware/tests/stubs -IESP32-C3_Firmware/main ESP32-C3_Firmware/tests/radio_power_test.c -o /tmp/radio-power-test && /tmp/radio-power-test

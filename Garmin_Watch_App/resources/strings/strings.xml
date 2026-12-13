@@ -1,5 +1,5 @@
 <strings>
     <string id="AppName">BLE Car Key</string>
-    <string id="PskLabel">Pre-Shared Key (PSK)</string>
-    <string id="PskPrompt">Enter the PSK that matches your ESP32 firmware</string>
+    <string id="PskLabel">Watch key (press only)</string>
+    <string id="PskPrompt">Paste a watch key from Remote Key access management. Never enter the owner PSK.</string>
 </strings>

@@ -1,66 +1,75 @@
-# ESPHome Gate BLE API 3.0
+# ESPHome Gate BLE API 3.1
 
-Use the [3.0 clients](../UPGRADE_V3.md) with this configuration. Full and
+Use the [3.1 clients](../UPGRADE_V3.md) with this configuration. Full and
 split writes share a single command handler. Each key slot has its own
 receipt identity. Duplicate IDs and result queries do not trigger the relay
 or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
 
 - The BLE server permits five simultaneous clients, with independent challenge,
   status, and Garmin split-write state for each connection.
-- PSK updates over BLE are not exposed. Change the key slots in the YAML and
-  their secrets in `secrets.yaml`, then reflash when needed.
-- BLE transmit power is set to the classic ESP32 maximum of +9 dBm for both
-  advertising and connections. Enclosure and antenna placement still affect range.
+- The private owner PSK is the `ble_psk` secret. Keep it separate from
+  your native API, Wi-Fi and Car credentials. Retire old shared secrets.
+  The previous `ble_psk2` and static guest slots no longer grant access.
+- Android **Manage access** provisions up to 16 guest credentials in NVS.
+  Reboots and ordinary OTA installs retain the list. Protect the board,
+  flash backups and compiled firmware. Raw flash is not encrypted by this app.
 
 ## Install with ESPHome OTA
 
-Copy `centurion-d5-evo-ble-v3.yaml`, `gate_mac.h`, `key_v3.h` and
-`components/gate_ble_signal/` together. The YAML uses local includes.
-
-Keep the existing `secrets.yaml` with your installed Wi-Fi/API/OTA credentials
-and BLE keys. Compile and install with the normal ESPHome OTA workflow.
-This deployment configuration requires ESPHome 2026.10.0, preserves the second
-key reference `!secret ble_psk2`, and uses OTA encryption inherited from the
-existing native API key. Do not substitute validation credentials when flashing.
-
-The first slot remains the generic `BLE Remote` and uses the existing secret:
-
-```yaml
-ble_psk: "replace-with-the-current-app-psk"
-```
-
-Up to five keys can be enabled in the `substitutions` block. An empty PSK
-disables that slot. For example, to identify a phone and watch
-separately, add secrets such as `ble_psk_phone` and
-`ble_psk_watch`, then configure the slots like this:
-
-```yaml
-gate_ble_key_2_name: "Phone"
-gate_ble_key_2_event: "phone"
-gate_ble_key_2_psk: !secret ble_psk_phone
-gate_ble_key_3_name: "Watch"
-gate_ble_key_3_event: "watch"
-gate_ble_key_3_psk: !secret ble_psk_watch
-```
-
-Enter the corresponding PSK in that phone app or Garmin build. Names are shown
-in logs and the `Last BLE Remote` Home Assistant text sensor. Event IDs must
-contain only lowercase letters, numbers, and underscores.
+Copy the complete `ESPHome_Gate_Firmware` directory from the release. Keep
+`centurion-d5-evo-ble-v3.yaml`, `gate_mac.h`, `key_v3.h`, `access_v3.h`,
+`access_esp_v3.h` and `components/gate_ble_signal/` together. Use ESPHome
+2026.10.0, your own `secrets.yaml` and the [upgrade order](../UPGRADE_V3.md).
+Changing the owner PSK requires a recompile. Changing a guest does not.
 
 The production configuration preserves the installed controller identity
 `centurion-d5-evo` and its original manual address `10.0.0.32`. The temporary
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.0.0-receipts` and
+After boot, logs must show `gate-ble-v3.1.0-access` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
 
-Successful BLE operations trigger the Home Assistant event entity
-`Gate BLE Remote`. Its event type identifies the configured key and transport,
-for example `phone_android_press` or `watch_garmin_press`.
-A phone using split writes also gets the Garmin suffix. This distinguishes BLE operations from presses initiated through Home Assistant.
+## Home Assistant access management
+
+Keep the native API encryption key private. Treat users and automations
+allowed to call the ESPHome management action as gate administrators. A
+BLE guest credential alone cannot call that action. Limit access in your
+Home Assistant deployment before enabling control for other users.
+
+**BLE Access 1 to 4** through **BLE Access 13 to 16** show slot, name and
+status. **BLE Guest count** includes suspended and pending slots.
+**BLE Access revision** identifies the current list. Copy its integer value
+before each change. It changes at restart or after an edit. A stale request
+is refused, even when a revoked slot has been reused.
+
+In Developer Tools → Actions, choose the ESPHome action ending in
+`_manage_remote`. For example, to approve a pending entry in slot 3,
+substitute the actual action name and current revision below.
+
+```yaml
+action: esphome.centurion_d5_evo_manage_remote
+data:
+  operation: approve
+  slot: 3
+  revision: 12345
+  label: ""
+```
+
+The operations are `approve`, `suspend`, `resume`, `revoke` and `rename`.
+Supply a 1–20 character printable ASCII `label` without a vertical bar for
+`rename`. Leave it empty for the other operations. Check **BLE Access result**
+and the refreshed directory. Provision new keys through the owner phone.
+Choose **Pending** there to defer activation until approval in HA or Android.
+An OTA reflash is unnecessary. No keys appear in the published directory.
+
+**Gate BLE Remote** emits `owner_press` or `guest_1_press` through
+`guest_16_press` for a new accepted press. Update old transport-based
+automations. **Last BLE Remote** supplies the configured name. Slot numbers
+can be reused, so review slot-specific automations before reassigning one.
+Queries, repeats, rejected requests and list edits never emit a press event.
 
 Gate state is decoded from the controller LED with ESPHome's interrupt-backed
 `pulse_meter`, while a polling view of the same GPIO resolves the final steady
@@ -77,7 +86,7 @@ the relevant controller warning on that device card.
 
 ## BLE signal readings
 
-Use **Device health and BLE signal** to see both directions in Remote Key 3.0.
+Use **Device health and BLE signal** to see both directions in Remote Key 3.1.
 
 The optional `signal1` capability uses characteristic
 `b1b2c3d4-e5f6-7890-abcd-ef123456789c`. Only an authenticated, non-closing session
@@ -119,7 +128,7 @@ reboots.
    Use USB only if the current node is not OTA-capable or recovery is needed.
 3. Confirm the ESP advertises gate service
    `b1b2c3d4-e5f6-7890-abcd-ef1234567890`.
-4. Connect with Remote Key 3.0 and verify it reaches `Ready`.
+4. Connect with Remote Key 3.1 and verify it reaches `Ready`.
 5. Press the app action once and confirm `relay_1` pulses for 300 ms.
 6. Install the API-v3 Garmin Gate app and repeat the test using the watch.
 7. Disconnect the Wi-Fi access point and confirm Android/watch BLE operation

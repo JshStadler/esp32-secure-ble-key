@@ -36,7 +36,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     }
     enum class State { DISCONNECTED, SCANNING, CONNECTING, CONNECTED, RETRYING }
     companion object {
-        const val UPDATE_REQUIRED = "Install device firmware 3.0 or newer"
+        const val UPDATE_REQUIRED = "Install device firmware 3.1 or newer"
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -50,6 +50,12 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private var commandPt2: BluetoothGattCharacteristic? = null
     private var status: BluetoothGattCharacteristic? = null
     private var pskUpdate: BluetoothGattCharacteristic? = null
+    private var registry: BluetoothGattCharacteristic? = null
+    private var accessCallback: ((AccessProtocol.Directory?, String?) -> Unit)? = null
+    private var maintenanceSubscribed = false
+    private var startedAt = 0L
+    private var commandAt = 0L
+    private val owner get() = AccessProtocol.slot(psk) == 0
     private var otaControl: BluetoothGattCharacteristic? = null
     private var otaData: BluetoothGattCharacteristic? = null
     private var otaStatus: BluetoothGattCharacteristic? = null
@@ -59,14 +65,14 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private val pendingCommand get() = exchange?.op
     private var phoneRssi: Int? = null
     private val phoneRssiRequest = PhoneRssiRequest()
-    val supportsSafePskUpdate get() = ready && securePskSupported
+    val supportsSafePskUpdate get() = ready && owner && securePskSupported
     private var nonce: ByteArray? = null
     private var readValue = byteArrayOf()
     private var psk = ""
     private var ready = false
     private var stopped = true
     val isRunning get() = !stopped
-    val canRestartConnection get() = ConnectionPreferences.canRestart(
+    val canRestartConnection get() = accessCallback == null && ConnectionPreferences.canRestart(
         pressPending = recovery.pending,
         keyChangePending = pskRequest != null, firmwarePending = otaInFlight,
         radioPending = radioCallback != null, firmwarePicker = false)
@@ -91,6 +97,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private var pendingNewPsk: String? = null
     private var pskRequest: PskUpdateProtocol.Request? = null
     private var negotiatedMtu = 23
+    private var delayMtu = false
     private var otaImage: ByteArray? = null
     private var otaOffset = 0
     private var otaInFlight = false
@@ -120,6 +127,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     fun start(key: String, cachedAddress: String?, useCachedAddress: Boolean) {
         teardown()
         stopped = false
+        startedAt = SystemClock.elapsedRealtime()
         psk = key
         if (!requireBluetooth()) return
         preferDirect = useCachedAddress
@@ -200,8 +208,13 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             else if (state == BluetoothProfile.STATE_CONNECTED && stage == "connect") {
                 reconnectAddress = g.device.address
                 stage = "mtu"
-                later(300) {
+                diagnostic("link ms=" + (SystemClock.elapsedRealtime() - startedAt))
+                // Try immediately. Give slow stacks the settling window only
+                // when this setup stage previously failed. A dropped press
+                // must not delay a read-only receipt query.
+                later(if (delayMtu) 300 else 0) {
                     queue.enqueue("mtu", { g.requestMtu(517) }) {
+                        delayMtu = false
                         stage = "services"
                         queue.enqueue("services", { g.discoverServices() }) { configureServices(g) }
                     }
@@ -248,7 +261,6 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     }
     private fun receiveNotification(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) = dispatch(g) {
         when (c.uuid) {
-            profile.challengeUuid -> { if (value.size == 16) nonce = value else fail("Invalid challenge length") }
             profile.statusUuid -> receiveStatus(value)
             profile.otaStatusUuid -> handleOtaStatus(value.toString(Charsets.UTF_8))
         }
@@ -267,31 +279,36 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         otaStatus = service.getCharacteristic(profile.otaStatusUuid)
         deviceState = service.getCharacteristic(profile.deviceStateUuid)
         if (challenge == null || command == null || status == null) return fail("Required BLE characteristics missing")
+        registry = service.getCharacteristic(UUID.fromString(profile.commandUuid.toString().dropLast(2) + "9d"))
         stage = "subscribe"
+        diagnostic("services ms=" + (SystemClock.elapsedRealtime() - startedAt))
         if (profile.responseMode == BleResponseMode.NOTIFICATIONS) {
-            enableNotifications(g, challenge!!)
-            if (gatt !== g) return
             enableNotifications(g, status!!)
-            if (gatt !== g) return
-            otaStatus?.let { enableNotifications(g, it) }
             if (gatt !== g) return
         }
         val identity = service.getCharacteristic(profile.identityUuid) ?: return fail(UPDATE_REQUIRED)
         read(identity) { bytes ->
-            val value = bytes.toString(Charsets.UTF_8)
+            if (bytes.size <= 16) return@read fail(UPDATE_REQUIRED)
+            val value = bytes.copyOfRange(16, bytes.size).decodeToString()
             val fields = value.split('|')
             val caps = fields.last().split(',')
             if (fields.size != 5 || fields[0] != "blekey" || fields[1] != "3" ||
-                fields[2] != profile.securityBinding || "key3" !in caps) return@read fail(UPDATE_REQUIRED)
+                fields[2] != profile.securityBinding || "key3" !in caps || "access1" !in caps) return@read fail(UPDATE_REQUIRED)
             if (profile.supportsLiveState) gateFirmware = DeviceHealth.gateIdentity(value)
-            securePskSupported = "psk2" in caps
+            securePskSupported = owner && "psk2" in caps
             healthSupported = "health1" in caps
             gateSignalSupported = profile.supportsLiveState && "signal1" in caps
             radioSupported = "radio1" in caps
             radioPowerSupported = "radio2" in caps
             radioDualPowerSupported = "radio3" in caps
+            nonce = bytes.copyOf(16)
+            val id = recovery.query(SystemClock.elapsedRealtime())
+            when {
+                id != null -> sendCommand(KeyExchange.QUERY, id)
+                recovery.pending -> fail("Receipt query expired")
+                else -> sendCommand(KeyExchange.PROVE, KeyExchange.newId())
+            }
         }
-        readChallenge()
     }
     private fun enableNotifications(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
         if (stopped || gatt !== g) return
@@ -307,6 +324,47 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             }
         })
     }
+    private fun subscribeMaintenance() {
+        if (maintenanceSubscribed) return
+        val g = gatt ?: return
+        val characteristic = otaStatus ?: return
+        maintenanceSubscribed = true
+        enableNotifications(g, characteristic)
+    }
+
+    internal fun manage(change: AccessProtocol.Change, done: (AccessProtocol.Directory?, String?) -> Unit) {
+        val c = registry
+        val current = nonce
+        if (!owner || !ready || current == null || c == null || queue.busy || accessCallback != null ||
+            recovery.pending || healthCallback != null || radioCallback != null || pskRequest != null || otaInFlight) {
+            done(null, "Connect as owner and wait until the device is ready.")
+            return
+        }
+        if (negotiatedMtu < 89) return done(null, "Reconnect with a larger BLE packet size to manage access.")
+        val envelope = runCatching { AccessProtocol.Exchange(change, profile.securityBinding, current, psk) }
+            .getOrNull() ?: return done(null, "Unable to protect the access request.")
+        accessCallback = done
+        nonce = null
+        listener.onReadyChanged(false)
+        write(c, envelope.packet) {
+            read(c) { response ->
+                val list = runCatching { envelope.read(response) }
+                val challengeChar = challenge ?: return@read fail("Challenge unavailable")
+                read(challengeChar) fresh@{ fresh ->
+                    if (fresh.size != 16) return@fresh fail("Invalid challenge")
+                    nonce = fresh.copyOf()
+                    accessCallback = null
+                    val error = list.exceptionOrNull()
+                    done(list.getOrNull(), when (error) {
+                        null -> null
+                        is IllegalStateException -> error.message
+                        else -> "Unable to verify the change. Refresh access before trying again."
+                    })
+                }
+            }
+        }
+    }
+
     private fun read(c: BluetoothGattCharacteristic, done: (ByteArray) -> Unit) {
         val g = gatt ?: return
         if (!stopped) queue.enqueue("read:${c.uuid}", { g.readCharacteristic(c) }) { done(readValue) }
@@ -321,19 +379,11 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             if (value.size != 16) fail("Invalid challenge length ${value.size}")
             else {
                 nonce = value.copyOf()
-                if (!ready && exchange == null && !otaInFlight) {
-                    val id = recovery.query(SystemClock.elapsedRealtime())
-                    when {
-                        id != null -> sendCommand(KeyExchange.QUERY, id)
-                        recovery.pending -> fail("Receipt query expired")
-                        else -> sendCommand(KeyExchange.PROVE, KeyExchange.newId())
-                    }
-                }
             }
         }
     }
     fun requestFreshChallenge(): Boolean {
-        if (stopped || gatt == null || challenge == null || pendingCommand != null || pskRequest != null || otaInFlight || radioCallback != null || healthCallback != null) return false
+        if (!ready || stopped || accessCallback != null || gatt == null || challenge == null || pendingCommand != null || pskRequest != null || otaInFlight || radioCallback != null || healthCallback != null) return false
         readChallenge()
         return true
     }
@@ -412,12 +462,15 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             done(false, "Update the standalone ESP firmware to v2.8.10 for connected/recent and inactive advertising power."); return
         }
         if (!settings.valid() || negotiatedMtu < settings.minimumMtu) { done(false, "Invalid settings or BLE MTU too small; reconnect and try again."); return }
+        if (!owner) return done(false, "Owner access required")
         radioCallback = done
         radioResponse = null
         radioWritePending = true
         val generation = ++radioGeneration
         nonce = null
         listener.onReadyChanged(false)
+        subscribeMaintenance()
+        if (radioCallback == null) return
         write(control, settings.packet(current, psk)) {
             radioWritePending = false
             radioResponse?.let { handleRadioStatus(it) }
@@ -456,6 +509,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private fun sendCommand(op: Byte, id: ByteArray) {
         val current = nonce ?: return fail("No fresh challenge")
         val c = command ?: return fail("Command characteristic missing")
+        commandAt = SystemClock.elapsedRealtime()
         val request = KeyExchange(profile, op, id, current, psk)
         exchange = request
         stage = when (op) {
@@ -471,7 +525,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             finishExchange(request)
             // Gate reads status. Car falls back to the retained result if a
             // notification is lost. Both paths verify the same 19-byte reply.
-            val delay = if (profile.responseMode == BleResponseMode.READ_AFTER_WRITE) 100L else 900L
+            val delay = if (profile.responseMode == BleResponseMode.READ_AFTER_WRITE) 0L else 900L
             later(delay) {
                 if (exchange === request) status?.let { read(it) { bytes ->
                     if (exchange === request) receiveStatus(bytes)
@@ -500,6 +554,9 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private fun finishExchange(request: KeyExchange) {
         if (exchange !== request) return
         val result = request.completedResult ?: return
+        nonce = requireNotNull(request.nextChallenge)
+        diagnostic("verified ms=" + (SystemClock.elapsedRealtime() - commandAt) +
+            " sessionMs=" + (SystemClock.elapsedRealtime() - startedAt))
         exchange = null
         val proof = proofResult
         if (proof != null) {
@@ -529,7 +586,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             }
             listener.onCommandResult(result == KeyExchange.ACCEPTED, message)
         }
-        if (!stopped && nonce == null) readChallenge() else if (!stopped) publishReady()
+        if (!stopped) publishReady()
     }
 
     private fun handleStatus(value: String) {
@@ -595,6 +652,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         listener.onPskUpdateResult(success, message)
     }
     fun startOta(image: ByteArray) {
+        if (!owner) return listener.onOtaResult(false, "Owner access required")
         if (negotiatedMtu < 72) return listener.onOtaResult(false, "BLE packet size is too small for OTA; reconnect first")
         val current = nonce ?: return listener.onOtaResult(false, "No fresh challenge for firmware update")
         val control = otaControl
@@ -606,6 +664,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         stage = "ota"
         nonce = null
         listener.onReadyChanged(false)
+        subscribeMaintenance()
+        if (!otaInFlight) return
         val generation = ++otaGeneration
         val payload = CarKeyProtocol.otaStart(image.size, MessageDigest.getInstance("SHA-256").digest(image), current, psk)
         val highPriority = gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) == true
@@ -671,6 +731,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             proofResult = null; stop(); proof(false); return
         }
         diagnostic("BLE failure at stage=$stage: $message (direct=$attemptingDirect, ready=$ready)")
+        if (stage == "mtu") delayMtu = true
         val wasPress = recovery.pending
         val checkResult = wasPress && reason != UPDATE_REQUIRED && availability == BluetoothAvailability.AVAILABLE &&
             recovery.query(SystemClock.elapsedRealtime()) != null
@@ -707,6 +768,10 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         }
     }
     private fun teardown() {
+        val cancelledAccess = accessCallback
+        accessCallback = null
+        registry = null
+        maintenanceSubscribed = false
         val cancelledHealth = healthCallback
         healthCallback = null
         healthGeneration++
@@ -728,6 +793,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         pskRequest?.receiptKey?.fill(0); pskRequest = null; pendingNewPsk = null
         otaImage = null; otaInFlight = false; otaChunkPending = false; otaResponse = null; otaGeneration++
         negotiatedMtu = 23; stage = "idle"
+        cancelledAccess?.invoke(null, "Access change unconfirmed. Reconnect and refresh the list.")
         cancelledHealth?.invoke(null, "Connection closed before health data arrived. Tap Refresh to retry.")
         cancelledRadio?.invoke(false, "No confirmation: settings may have changed. Reopen Device health to read the ESP's current values before retrying.")
     }

@@ -90,6 +90,7 @@ class MainActivity : ThemedActivity() {
     private val clientGenerations = mutableMapOf<String, Int>()
     private val firmwarePanels = mutableSetOf<FirmwareUpdatePanel>()
     private val widgetConnectionOwner = "app:${UUID.randomUUID()}"
+    private val accessPanel = AccessPanel(this)
     private var firmwareHealthFetch: (() -> Unit)? = null
     private val profiles = mutableListOf<BleDeviceProfile>()
 
@@ -331,6 +332,7 @@ class MainActivity : ThemedActivity() {
     }
 
     override fun onStop() {
+        accessPanel.close()
         appForeground = false
         mainHandler.removeCallbacks(dashboardTick)
         // Home/Recents hides the UI without revoking an explicit tap. onPause
@@ -844,7 +846,7 @@ class MainActivity : ThemedActivity() {
         EventLog.add(
             this,
             EventLog.Kind.DIAGNOSTIC,
-            if (success) "${profile.displayName} command completed" else "${profile.displayName} command failed: $message",
+            if (success) "${profile.displayName} command completed tapToResultMs=${completed.elapsed(SystemClock.elapsedRealtime())}" else "${profile.displayName} command failed: $message",
             deviceId = profile.id,
             deviceName = profile.displayName,
         )
@@ -1356,6 +1358,7 @@ class MainActivity : ThemedActivity() {
 
     private fun showDeviceSettings(profile: BleDeviceProfile, onSaved: () -> Unit = {}) {
         val runtime = runtimes.getValue(profile.id)
+        val guest = AccessProtocol.slot(runtime.psk) != 0
         lateinit var settingsDialog: AlertDialog
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1422,7 +1425,27 @@ class MainActivity : ThemedActivity() {
                 recoverPskChange(profile)
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
+        if (guest) {
+            layout.addView(text("Press only · Slot " + AccessProtocol.slot(runtime.psk), 15f, true))
+        } else if (runtime.psk.isNotEmpty() && !runtime.recoveryRequired) {
+            layout.addView(primaryButton("Manage access") {
+                settingsDialog.dismiss()
+                authenticate("Authenticate to manage device access") { ok ->
+                    if (ok && appForeground && authenticated && profile in profiles && !hasPendingOperations) {
+                        WidgetPressService.releaseIdleConnection(profile.id)
+                        if (clients[profile.id]?.isRunning != true) ensureClient(profile)
+                        accessPanel.manage(profile) { change, reply ->
+                            val client = clients[profile.id]
+                            if (!appForeground || !authenticated || client == null || hasPendingOperations)
+                                reply(null, "Waiting for the owner connection. Tap Refresh when ready.")
+                            else client.manage(change, reply)
+                        }
+                    }
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
         val pskActionLabel = when {
+            guest -> "Replace key on this phone"
             runtime.psk.isEmpty() -> "Set PSK on app"
             profile.supportsRemotePskUpdate -> "Change PSK on ESP and app"
             else -> "Change PSK saved on app"
@@ -1430,7 +1453,7 @@ class MainActivity : ThemedActivity() {
         layout.addView(primaryButton(pskActionLabel) {
             showPskEditor(profile, recovery = false, onSaved)
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        if (runtime.psk.isNotEmpty() && profile.supportsRemotePskUpdate) {
+        if (!guest && runtime.psk.isNotEmpty() && profile.supportsRemotePskUpdate) {
             layout.addView(primaryButton("Change PSK saved on app") {
                 authenticate("Authenticate for PSK recovery") { ok ->
                     if (ok) showPskEditor(profile, recovery = true, onSaved)
@@ -1441,7 +1464,7 @@ class MainActivity : ThemedActivity() {
                 12f,
                 false,
             ).apply { setTextColor(colors.secondary) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
-        } else if (!profile.supportsRemotePskUpdate) {
+        } else if (!guest && !profile.supportsRemotePskUpdate) {
             layout.addView(text(
                 "PSK changes here affect only this app. Update the matching ESPHome secret and firmware separately.",
                 12f,
@@ -1469,23 +1492,25 @@ class MainActivity : ThemedActivity() {
         ).apply {
             setTextColor(colors.secondary)
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        layout.addView(sectionLabel("Device health"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        layout.addView(primaryButton("Device health and BLE signal") {
-            settingsDialog.dismiss()
-            showDeviceHealth(profile)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        layout.addView(sectionLabel("Firmware updates"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        layout.addView(firmwarePanel, LinearLayout.LayoutParams(-1, -2))
-        if (profile.supportsBleOta) {
-            layout.addView(primaryButton("Update ESP firmware (.bin)") {
-                pendingFirmwareProfileId = profile.id
-                firmwarePickerActive = true
-                // Saving device settings rebuilds the UI and BLE clients. Close
-                // this dialog before OTA so its Save action cannot interrupt
-                // firmware preparation or an active transfer.
+        if (!guest) {
+            layout.addView(sectionLabel("Device health"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            layout.addView(primaryButton("Device health and BLE signal") {
                 settingsDialog.dismiss()
-                firmwareFileLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                showDeviceHealth(profile)
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            layout.addView(sectionLabel("Firmware updates"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            layout.addView(firmwarePanel, LinearLayout.LayoutParams(-1, -2))
+            if (profile.supportsBleOta) {
+                layout.addView(primaryButton("Update ESP firmware (.bin)") {
+                    pendingFirmwareProfileId = profile.id
+                    firmwarePickerActive = true
+                    // Saving device settings rebuilds the UI and BLE clients. Close
+                    // this dialog before OTA so its Save action cannot interrupt
+                    // firmware preparation or an active transfer.
+                    settingsDialog.dismiss()
+                    firmwareFileLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
         }
         layout.addView(primaryButton("Remove device") {
             AppAppearance.dialog(this)
@@ -1546,6 +1571,7 @@ class MainActivity : ThemedActivity() {
                     }
                 }
                 dialog.show()
+                if (guest) return@also
                 firmwarePanel.start()
                 firmwareHealthFetch = {
                     if (dialog.isShowing && appForeground && runtime.ready && !hasPendingOperations && !settingsHealthStarted) {
@@ -1565,7 +1591,8 @@ class MainActivity : ThemedActivity() {
 
     private fun showPskEditor(profile: BleDeviceProfile, recovery: Boolean, onSaved: () -> Unit = {}) {
         val runtime = runtimes.getValue(profile.id)
-        val appOnly = !profile.supportsRemotePskUpdate
+        val appOnly = !profile.supportsRemotePskUpdate || AccessProtocol.slot(runtime.psk) != 0
+        lateinit var setupDialog: AlertDialog
         val initialSetup = runtime.psk.isEmpty()
         val createsDeviceKey = !appOnly && !recovery && !initialSetup
         val layout = LinearLayout(this).apply {
@@ -1576,7 +1603,7 @@ class MainActivity : ThemedActivity() {
         val next = pskInput(if (initialSetup) "PSK" else "New PSK")
         val confirm = if (initialSetup) null else pskInput("Confirm new PSK")
         layout.addView(text(when {
-            appOnly -> "This changes only the encrypted PSK saved on this app. It does not update the ESPHome device or its secrets."
+            appOnly -> "This changes only the encrypted key saved on this phone."
             recovery -> "This replaces only the encrypted PSK saved on this app. Use it when the ESP was changed elsewhere or the old PSK is unavailable."
             runtime.psk.isEmpty() -> "Enter the PSK already installed on this device."
             profile.supportsRemotePskUpdate -> "The existing PSK is verified locally, then the authenticated car and this phone are updated together."
@@ -1587,7 +1614,17 @@ class MainActivity : ThemedActivity() {
         current?.let { layout.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
         layout.addView(next, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         confirm?.let { layout.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
-        layout.addView(primaryButton("Generate secure 32-character PSK") {
+        if (initialSetup) layout.addView(primaryButton("Join with QR code") {
+            accessPanel.join(profile) { key ->
+                if (appForeground && authenticated && profile in profiles && runtime.psk.isEmpty()) {
+                    savePsk(profile, key)
+                    setupDialog.dismiss()
+                    onSaved()
+                    toast("Press-only access saved")
+                }
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
+        if (!initialSetup) layout.addView(primaryButton("Generate secure 32-character PSK") {
             val generated = DevicePskGenerator.generate()
             next.setText(generated)
             confirm?.setText(generated)
@@ -1604,6 +1641,7 @@ class MainActivity : ThemedActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
             .create().also { dialog ->
+                setupDialog = dialog
                 dialog.setOnShowListener {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         val value = next.text.toString().trim()
@@ -1614,7 +1652,7 @@ class MainActivity : ThemedActivity() {
                             confirm != null && value != confirm.text.toString().trim() -> confirm.error = "PSKs do not match"
                             else -> {
                                 dialog.dismiss()
-                                if (!recovery && runtime.psk.isNotEmpty() && profile.supportsRemotePskUpdate) {
+                                if (createsDeviceKey) {
                                     requestCarPskUpdate(profile, value, onSaved)
                                 } else {
                                     savePsk(profile, value)

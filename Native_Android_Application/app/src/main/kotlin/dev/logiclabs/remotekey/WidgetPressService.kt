@@ -321,7 +321,7 @@ class WidgetPressService : Service() {
             val wasSent = window.dispatched
             val duration = BackgroundConnectionDuration.fromSaved(readSetting(BackgroundConnectionDuration.STORE_KEY))
             window.complete(now(), duration.milliseconds)
-            log("${source.name.lowercase()} action: $result")
+            log("${source.name.lowercase()} action: $result elapsedMs=${window.elapsed(now())}")
             if (success && wasSent) {
                 EventLog.addSessionPress(this@WidgetPressService, "${profile.displayName} remote button pressed (${source.name.lowercase()})", session, profile.id, profile.displayName)
                 if (readSetting(profile.recordLocationStoreKey) == "true") OperationLocationRecorder.capture(this@WidgetPressService, profile, session)

@@ -1,15 +1,30 @@
-# Remote Key 3.0
+# Remote Key 3.1
 
 Remote Key lets a phone or watch press a physical remote button over Bluetooth
 Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
 controls a Centurion gate and reports its controller state. Both work locally
 without a cloud account. The car project does not control ignition.
 
-**Upgrade the firmware before replacing your apps.** The 3.0 clients and
+**Upgrade the firmware before replacing your apps.** The 3.1 clients and
 firmware use a new command protocol. See the [installation and test guide](UPGRADE_V3.md)
 for the order of operations, USB recovery, and first-time key setup.
 
-## What changes in 3.0
+## What changes in 3.1
+
+- One private owner PSK per controller restores access on a replacement phone.
+  **Manage access** issues up to 16 independent, named press-only credentials.
+  Pair a phone by scanning two public QR codes or issue a Garmin watch key.
+  Suspend or revoke one credential without changing the rest.
+- Both clients and controllers derive the next single-use challenge from the
+  verified reply. The normal path removes a challenge read on the watch and
+  Gate, and the challenge notification on Car. Android reads the initial
+  challenge with the identity and defers maintenance subscriptions.
+- [Home Assistant](ESPHome_Gate_Firmware/README.md) can manage existing
+  guest slots, including approving pending grants. No guest key is sent to HA.
+- Power, advertising and scanning settings are unchanged. Compare timings
+  and energy on hardware before drawing conclusions about speed or battery life.
+
+## Dashboard and reliability
 
 - The dashboard shows ready devices, live gate state, an explicit setup
   action, a per-device countdown and a cancel button while a press is queued.
@@ -193,7 +208,7 @@ Remote Key has no ads. Privacy and support: **info@6675162.xyz**. The
 [privacy policy](Native_Android_Application/app/src/main/res/raw/privacy_policy.html)
 is also available offline inside the app.
 
-Use the 3.0 APK or build it with JDK 17+ and Android SDK 36.
+Use the 3.1 APK or build it with JDK 17+ and Android SDK 36.
 
 ```powershell
 cd Native_Android_Application
@@ -249,10 +264,9 @@ and 965.
 > but this has not been tested. Any additional watch model must also be added to
 > both app manifests and tested with its BLE implementation.
 
-Configure each watch app's PSK through Garmin Connect or the Connect IQ Store
-app after installation. The value is entered through a masked password setting;
-use the Car PSK for BLE Car Key and the Gate PSK for BLE Gate Key. The two apps
-have separate identities and can be installed together.
+Create a separate press-only key for each watch app in **Manage access**.
+Paste it into the app's masked Garmin Connect or Connect IQ setting. The Car
+and Gate apps can coexist. Keep the owner PSK off the watch.
 
 - **SELECT** sends a press when ready or queues it for up to ten seconds.
   Press SELECT again to cancel a queued press. While a request is being
@@ -282,7 +296,7 @@ and the gate's reported BLE build, and correlate attempts with ESPHome logs.
 
 ## BLE service details
 
-See [API 3.0](PROTOCOL.md) for service UUIDs, the command format, receipt
+See [API 3.1](PROTOCOL.md) for service UUIDs, the command format, receipt
 recovery, and the separate radio, OTA and PSK update protocols.
 
 ## 🧰 Configuration

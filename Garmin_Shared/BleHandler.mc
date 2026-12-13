@@ -30,6 +30,7 @@ class BleHandler extends Ble.BleDelegate {
     var _phaseTimer;
     var _windowTimer;
     var _intentTimer;
+    var _principal = 0;
     var _requestId = null;
     var _nonce = null;
     var _checking = false;
@@ -53,7 +54,16 @@ class BleHandler extends Ble.BleDelegate {
     function isConnected() { return !_stopped && _authenticated && _device != null && _device.isConnected(); }
     private function configured() {
         var key = Application.Properties.getValue("psk");
-        return key instanceof Lang.String && key.length() > 0 && !key.equals("SET_IN_CONNECT_IQ");
+        // A watch must never be configured with an owner credential.
+        if (!(key instanceof Lang.String) || key.length() != 37 || !key.substring(0,2).equals("RK")
+            || !key.substring(4,5).equals("-")) { return false; }
+        for (var i = 2; i < 37; i++) {
+            if (i == 4) { continue; }
+            var chars = i < 4 ? "0123456789" : "0123456789abcdef";
+            if (chars.find(key.substring(i,i+1)) == null) { return false; }
+        }
+        _principal = key.substring(2,4).toNumber();
+        return _principal >= 1 && _principal <= 16;
     }
     private function show(text) { _statusText = text; WatchUi.requestUpdate(); }
     function startConnectionWindow() {
@@ -208,10 +218,15 @@ class BleHandler extends Ble.BleDelegate {
             _pendingCommand = CarKeyProfile.CMD_QUERY;
             show("Checking result");
         } else {
-            _requestId = Cryptography.randomBytes(16);
+            _requestId = newRequestId();
             _pendingCommand = CarKeyProfile.CMD_AUTH_ONLY;
         }
         readChallenge();
+    }
+    private function newRequestId() {
+        var request = Cryptography.randomBytes(16);
+        request[0] = _principal;
+        return request;
     }
     function sendPress() {
         recordInteraction();
@@ -254,13 +269,16 @@ class BleHandler extends Ble.BleDelegate {
             return;
         }
         _hasPendingPress = false; _intentTimer.stop();
-        _requestId = Cryptography.randomBytes(16);
+        _requestId = newRequestId();
         _sentAt = System.getTimer();
         _pendingCommand = CarKeyProfile.CMD_PRESS;
         show("Sending");
-        readChallenge();
+        // The previous verified exchange already supplied the next challenge.
+        if (_nonce != null) { sendCommand(_nonce); }
+        else { readChallenge(); }
     }
     private function readChallenge() {
+        _nonce = null;
         _state = STATE_READING_CHALLENGE;
         _writeStage = 0; _earlyStatus = null;
         armOperation();
@@ -325,7 +343,7 @@ class BleHandler extends Ble.BleDelegate {
             _part2 = null; _writeStage = 0; _state = STATE_WAITING_STATUS;
             _phaseTimer.stop();
             if (_earlyStatus != null) { var early = _earlyStatus; _earlyStatus = null; finishStatus(early); }
-            else if (CarKeyProfile.READ_STATUS) { _phaseTimer.start(method(:readStatus), 100, false); }
+            else if (CarKeyProfile.READ_STATUS) { readStatus(); }
             else { armOperation(); }
         }
     }
@@ -353,7 +371,11 @@ class BleHandler extends Ble.BleDelegate {
         if (difference != 0 || (auth && result != 6)) { recover("Unverified reply", false); return; }
         _phaseTimer.stop();
         _pendingCommand = null; _part2 = null; _earlyStatus = null; _writeStage = 0;
-        _requestId = null; _nonce = null;
+        _requestId = null;
+        _nonce = new [16]b;
+        for (var j = 0; j < 16; j++) { _nonce[j] = expected[16+j]; }
+        if (auth) { System.println("BLE auth ms=" + (System.getTimer() - _phaseStarted)); }
+        else { System.println("BLE confirmed ms=" + (System.getTimer() - _sentAt)); }
         _state = STATE_CONNECTED; _authenticated = true; _retries = 0;
         if (auth) {
             show(_uncertainOutcome ? "Unable to confirm" : "Ready");
@@ -388,6 +410,7 @@ class BleHandler extends Ble.BleDelegate {
         var wasReady = _authenticated;
         var uncertainPress = _pendingCommand == CarKeyProfile.CMD_PRESS;
         System.println("BLE recovery: state=" + _state + " write=" + _writeStage + " " + message);
+        _nonce = null;
         _state = STATE_IDLE; // Invalidate state before stop/unpair callbacks.
         _phaseTimer.stop();
         stopScan(); releaseDevice();

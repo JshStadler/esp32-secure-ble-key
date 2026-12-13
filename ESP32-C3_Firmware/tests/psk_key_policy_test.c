@@ -10,6 +10,7 @@ static bool valid(const char *key) {
 int main(void) {
     const char *strong = "5e90b1c274a83d6f0a519fbe842c73d6";
     assert(valid(strong));
+    assert(!valid("RK02-5e90b1c274a83d6f0a519fbe842c73d6"));
     assert(!valid("replacement-key"));
     assert(!valid("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"));
     assert(!valid("passwordpasswordpasswordpassword"));

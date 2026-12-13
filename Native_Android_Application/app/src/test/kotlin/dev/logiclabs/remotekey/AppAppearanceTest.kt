@@ -111,6 +111,22 @@ class AppAppearanceTest {
                 val normal = MainActivity::class.java.getDeclaredMethod("buildUi").apply { isAccessible = true }.invoke(activity) as View
                 activity.setContentView(normal)
                 render(normal, "remotes-$dark")
+                val access = field("accessPanel").get(activity) as AccessPanel
+                access.manage(BleDeviceProfiles.CAR) { change, done ->
+                    assertEquals(AccessProtocol.LIST, change.op)
+                    done(AccessProtocol.Directory(9, listOf(
+                        AccessProtocol.Entry(1, 1, "My Garmin", 300),
+                        AccessProtocol.Entry(2, 1, "Family phone", 6000),
+                        AccessProtocol.Entry(3, 2, "Spare watch", null),
+                        AccessProtocol.Entry(4, 3, "Guest phone", null),
+                    )), null)
+                }
+                val panel = ShadowAlertDialog.getLatestAlertDialog()
+                render(panel.window!!.decorView, "access-$dark")
+                assertTrue(children(panel.window!!.decorView).filterIsInstance<TextView>().any {
+                    it.text.contains("Pending approval")
+                })
+                access.close()
                 RuntimeEnvironment.setFontScale(2f)
                 MainActivity::class.java.getDeclaredMethod("showAppSettings").apply { isAccessible = true }.invoke(activity)
                 val settings = ShadowAlertDialog.getLatestAlertDialog()

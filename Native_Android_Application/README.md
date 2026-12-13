@@ -1,6 +1,6 @@
 # Remote Key — native Android app
 
-Use this native Kotlin/Android app with [version 3 firmware](../UPGRADE_V3.md). It controls
+Use this native Kotlin/Android app with [version 3.1 firmware](../UPGRADE_V3.md). It controls
 the separately identified Car and Gate devices without a Flutter runtime.
 
 The release application ID and Kotlin namespace are `dev.logiclabs.remotekey`.
@@ -28,6 +28,16 @@ without keys and does not change widget status colours or radio settings.
 
 Read the [privacy policy](app/src/main/res/raw/privacy_policy.html) for details
 about local storage, optional locations, exports, and deletion.
+
+## Shared access
+
+Keep each controller's owner PSK in a password manager. Open **Manage access**
+in that controller's settings to enroll a phone or watch and manage approvals.
+The app authenticates the owner before opening the list. The controller checks
+every change and rejects stale revisions. Guests get press and confirmation
+access and live Gate state. For QR pairing and lost-phone recovery see the
+[access guide](../UPGRADE_V3.md#4-share-press-access). Camera use is optional
+and limited to the foreground pairing step.
 
 ## Features
 

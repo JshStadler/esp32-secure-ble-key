@@ -10,7 +10,7 @@ object PskKeyPolicy {
         '\u0000' !in value && value.toByteArray(Charsets.UTF_8).size <= MAX_KEY_BYTES
 
     fun validNew(value: String): Boolean {
-        if (!validExisting(value)) return false
+        if (!validExisting(value) || (value.length == 37 && value.startsWith("RK") && value[4] == '-')) return false
         val bytes = value.toByteArray(Charsets.UTF_8)
         if (bytes.size < MIN_NEW_KEY_BYTES || bytes.toSet().size < 8) return false
         // Include partial final repeats, e.g. a 127-byte repeated pattern.

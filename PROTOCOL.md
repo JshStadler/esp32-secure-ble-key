@@ -1,6 +1,6 @@
 # Secure BLE Key protocol
 
-## API 3.0
+## API 3.1
 
 Car and Gate run the same transaction engine in
 [key_v3.h](ESPHome_Gate_Firmware/key_v3.h). Version 3 replaces API 2 commands,
@@ -13,13 +13,20 @@ installations sharing a key.
 | Car | `a1b2c3d4-e5f6-7890-abcd-ef1234567890` | `car-main` | Notification or read |
 | Gate | `b1b2c3d4-e5f6-7890-abcd-ef1234567890` | `gate-main` | Read |
 
-The final byte identifies a characteristic within either service. Read the
-16-byte nonce from `91`. Choose an independent 16-byte random ID for each PROVE
-and each new user press. Send the 33-byte request to `92` or, at a small MTU,
-send its first 17 bytes to `95` and its last 16 to `96` within five seconds on
-the same connection. Read or subscribe to `93` for the 19-byte result. Car can
-notify the next nonce on `91`. Otherwise read a fresh challenge before the
-next operation. Static identity on `97` includes version `3` and capability `key3`.
+The final byte identifies a characteristic within either service. On a new
+connection Android reads `97`, a fresh 16-byte challenge followed by the ASCII
+identity with `key3` and `access1`. Garmin reads the same initial challenge
+directly from `91`. Both send the same PROVE command before an ordinary
+press. A reconnect recovering a press sends QUERY first. The controller
+selects the credential by the first byte of the ID, then verifies its MAC.
+Slot 0 uses the owner PSK. Slots 1–16 select one active guest credential
+in constant time. The remaining 15 ID bytes are independently random per
+new PROVE or PRESS. A QUERY reuses the entire original press ID.
+
+Write to `92` with MTU ≥ 36. With MTU 23 send 17 bytes to `95` followed by
+16 to `96` within five seconds on the same connection. Read `93` for Gate
+or subscribe to `93` on Car. Android can fall back to a retained Car result
+if the notification is lost. A write callback cannot confirm the result.
 
 ### Wire format
 
@@ -42,11 +49,57 @@ reply    = D3 || op || result || tag("BLEKEY-V3-ACK" || body || result)
 | 5 | All receipt slots occupied, no press accepted |
 | 6 | Device proof verified for this PROVE request |
 
-The device rotates the per-connection nonce after each complete verification
-attempt. Malformed packets and text errors cannot confirm success. A client
-must verify the exact op, ID, challenge, binding, key and result and wait for
-the final ATT write callback. A result may arrive before that callback.
-BLE connectivity and a successful write alone do not confirm a press.
+The controller and client compute the full 32-byte HMAC for the reply.
+Bytes 0–15 authenticate the reply. Bytes 16–31 become the next single-use
+challenge, avoiding another read or notification. The client commits that
+challenge only after the final ATT write callback and verifying the reply
+for this exact request, result and prior challenge. Neither the PSK nor
+the request tag is reused as a challenge. A failed verification replaces
+the challenge with fresh randomness. Link loss discards the chain. A packet
+captured on an earlier challenge cannot authenticate the next exchange.
+A live relay remains possible. This protocol provides no distance proof.
+
+### Access directory
+
+The NVS registry is shared code in `access_v3.h` and `access_esp_v3.h`.
+Guest HMAC keys are the full ASCII string `RKnn-` followed by 32 lowercase
+hex digits, with the decimal slot padded to two digits. Never use this
+format for the master PSK. Each guest can PROVE, PRESS and QUERY its own
+receipts, and read Gate state. Only an authenticated owner session may
+manage enrollment or use Car maintenance operations. On Gate the trusted
+ESPHome API also allows editing existing entries, never disclosing a key.
+
+Owner changes use characteristic `9d` and AES-256-GCM. A write is followed
+by a read and a fresh challenge read. All integers are little endian. Use
+a new 12-byte client IV and a new session challenge for each exchange.
+Management requires MTU ≥ 89. A long read can span multiple ATT responses.
+
+```text
+derive(label) = HMAC-SHA256(owner, ASCII(label) || 00 || binding || 00 || challenge[16] || clientIV[12])
+body = operation || slot || revision[4] || paddedName[20] || guestHex[32]
+packet = clientIV || GCM(derive("RK-ACCESS-1"), clientIV, body, emptyAAD)
+list = result || revision[4] || 16 * (state || paddedName[20] || ageSeconds[4])
+response = serverIV[12] || GCM(derive("RK-ACCESS-1-REPLY"), serverIV, list, packet)
+```
+
+GCM includes a 16-byte tag. The 86-byte request and 433-byte reply have
+distinct keys. Unused fields are zero. List, grant, rename, suspend, enable,
+revoke and invite use opcodes 0–6 respectively. Results 0–3 mean success,
+stale revision, invalid change and storage failure. Entry states 0–3 mean
+empty, active, suspended and pending. Age `ffffffff` means no press since
+boot. The revision is randomized at startup and advanced after a successful
+edit. It prevents stale writes. The challenge and authenticated encryption
+protect against replay. Only changed slots are persisted. An unconfirmed
+edit requires a fresh list read before retrying.
+
+For in-person Android enrollment each phone generates an ephemeral P-256
+key pair. The two QR codes exchange canonical public keys and controller
+family. HKDF-SHA256 binds both messages and the approved slot. The first
+16 output bytes form the guest secret, the other 16 key a confirmation MAC.
+Scan the codes directly on trusted screens. The owner phone sends the new
+credential to the controller in the encrypted grant. A watch receives a
+random independent 128-bit secret through its masked Connect IQ setting.
+A copied credential authorizes its holder until suspended or revoked.
 
 ### Recovery and limits
 
@@ -56,7 +109,7 @@ BLE connectivity and a successful write alone do not confirm a press.
   initial reservation. A duplicate authenticated ID receives the original
   result. Neither duplicate requests nor queries extend the lifetime. A
   full table refuses additional presses without evicting live records.
-  Gate scopes records to the matched key slot.
+  Both controllers scope records to the authenticated slot and clear its records on revocation.
 - Android can read a retained notification result before reconnecting. After
   link loss Android and Garmin retain the request ID and send only QUERY with
   a fresh challenge. The confirmation window lasts 18 seconds from dispatch.
@@ -74,13 +127,13 @@ BLE connectivity and a successful write alone do not confirm a press.
 ## On-demand Car health (v2.7.0)
 
 The existing read-only identity characteristic `a1b2c3d4-e5f6-7890-abcd-ef1234567897`
-keeps its UUID and handle. A read before authentication returns only
-`blekey|3|car-main|car|press,ota1,psk2,health1,radio1,key3,radio2,radio3,linkpower1`. On an authenticated, non-closing
-connection, an explicit read appends comma-separated health fields to this
+keeps its UUID and handle. Before authentication the challenge precedes
+`blekey|3|car-main|car|press,ota1,psk2,health1,radio1,key3,access1,radio2,radio3,linkpower1`. On an authenticated, non-closing
+owner connection, an explicit read appends comma-separated health fields to this
 capability list. The two lines below are concatenated without a newline on the wire.
 
 ```text
-,fw=3.0.0,build=012345abcdef,idf=v6.0.1,up=123,reset=power_on,ota=valid,heap=120000,minheap=100000,links=1,advrec=0,ghost=0
+,fw=3.1.0,build=012345abcdef,idf=v6.0.1,up=123,reset=power_on,ota=valid,heap=120000,minheap=100000,links=1,advrec=0,ghost=0
 ,fastmin=80,fastmax=160,slowmin=320,slowmax=640,idlesec=60,advmode=recent
 ```
 

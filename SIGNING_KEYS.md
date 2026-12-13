@@ -40,10 +40,11 @@ Changing that identity can require reprovisioning the hardware; see
 
 ## Device PSKs
 
-Generate a unique PSK for each device or client slot using the app's generator
-or [generate-device-psk.ps1](generate-device-psk.ps1). Save its master copy in a
-password manager and provision it only to the corresponding device and clients.
-Generated keys are displayed only at creation; saved app keys remain masked.
+Use a separate private owner PSK per controller. Keep it in your password
+manager for recovery. Generate it with a password manager or
+[generate-device-psk.ps1](generate-device-psk.ps1). Issue guest credentials
+with [Manage access](UPGRADE_V3.md#4-share-press-access). Never distribute the
+owner PSK to a watch or guest.
 
 Device PSKs are runtime credentials, not CI build inputs. ESPHome values belong
 in an ignored `secrets.yaml`. Never include actual device keys in source code,
