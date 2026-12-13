@@ -93,7 +93,7 @@ class AppAppearanceTest {
                 @Suppress("UNCHECKED_CAST")
                 val runtimes = field("runtimes").get(activity) as MutableMap<String, Any>
                 runtimes["gate"] = runtimeType.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also { runtime ->
-                    mapOf("ready" to true, "state" to BleCarKeyClient.State.CONNECTED, "deviceState" to "Closed").forEach { (name, value) ->
+                    mapOf("psk" to "test", "ready" to true, "state" to BleCarKeyClient.State.CONNECTED, "deviceState" to "Closed").forEach { (name, value) ->
                         runtimeType.getDeclaredField(name).apply { isAccessible = true }.set(runtime, value)
                     }
                 }
@@ -101,6 +101,17 @@ class AppAppearanceTest {
                 field("authOverlay").get(activity).let { (it as View).visibility = View.GONE }
                 activity.setContentView(ui)
                 render(ui, "dashboard-$dark")
+                RuntimeEnvironment.setFontScale(1f)
+                profiles.add(BleDeviceProfiles.CAR)
+                runtimes["car"] = runtimeType.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also { runtime ->
+                    mapOf("psk" to "test", "ready" to true, "state" to BleCarKeyClient.State.CONNECTED).forEach { (name, value) ->
+                        runtimeType.getDeclaredField(name).apply { isAccessible = true }.set(runtime, value)
+                    }
+                }
+                val normal = MainActivity::class.java.getDeclaredMethod("buildUi").apply { isAccessible = true }.invoke(activity) as View
+                activity.setContentView(normal)
+                render(normal, "remotes-$dark")
+                RuntimeEnvironment.setFontScale(2f)
                 MainActivity::class.java.getDeclaredMethod("showAppSettings").apply { isAccessible = true }.invoke(activity)
                 val settings = ShadowAlertDialog.getLatestAlertDialog()
                 render(settings.window!!.decorView, "settings-$dark")

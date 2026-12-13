@@ -25,27 +25,22 @@ class BleHandler extends Ble.BleDelegate {
     var _writeStage = 0;
     var _earlyStatus = null;
     var _retries = 0;
-    var _timer;
-    var _operationTimer;
-    var _connectionTimer;
+    // Scan, connect, ATT, delayed reads and reconnect are mutually exclusive.
+    // Leave two independent timers for user inactivity and press deadlines.
+    var _phaseTimer;
     var _windowTimer;
     var _intentTimer;
-    var _receiptRequestId = null;
-    var _receiptNonce = null;
-    var _receiptMac = null;
-    var _receiptOp = 0;
-    var _receiptStage = 0;
+    var _requestId = null;
+    var _nonce = null;
+    var _checking = false;
+    var _sentAt = 0;
     var _uncertainOutcome = false;
     var _queuedAt = 0;
-    var _compactAuth = false;
-    var _earlyProof = null;
     var _phaseStarted = 0;
 
     function initialize() {
         BleDelegate.initialize();
-        _timer = new Timer.Timer();
-        _operationTimer = new Timer.Timer();
-        _connectionTimer = new Timer.Timer();
+        _phaseTimer = new Timer.Timer();
         _windowTimer = new Timer.Timer();
         _intentTimer = new Timer.Timer();
         Ble.setDelegate(self);
@@ -70,8 +65,8 @@ class BleHandler extends Ble.BleDelegate {
     function applySettings() { disconnect(); startConnectionWindow(); }
     function cleanup() {
         _stopped = true;
-        _timer.stop(); _operationTimer.stop(); _connectionTimer.stop(); _windowTimer.stop();
-        _intentTimer.stop(); _receiptOp = 0; _receiptStage = 0; _earlyProof = null;
+        _phaseTimer.stop(); _windowTimer.stop();
+        _intentTimer.stop(); _requestId = null; _checking = false; _nonce = null;
         stopScan();
         _pendingCommand = null; _part2 = null; _earlyStatus = null; _hasPendingPress = false;
         // Retain a healthy cached pairing, but discard one with unfinished ATT work.
@@ -80,6 +75,7 @@ class BleHandler extends Ble.BleDelegate {
     }
     function disconnect() { cleanup(); releaseDevice(); _state = STATE_IDLE; show("Disconnected"); }
     function forceUnpair() {
+        if (_checking || isSending()) { return; }
         disconnect();
         try {
             var devices = [];
@@ -102,6 +98,7 @@ class BleHandler extends Ble.BleDelegate {
     private function stopScan() { try { Ble.setScanState(Ble.SCAN_STATE_OFF); } catch (e) {} }
     private function startScan() {
         if (_stopped || !_registered || _state == STATE_SCANNING || _state == STATE_CONNECTING) { return; }
+        _phaseTimer.stop();
         // Reuse a live pairing on a clean app launch, then authenticate it again.
         if (_device != null && _device.isConnected()) {
             _state = STATE_CONNECTING;
@@ -127,7 +124,7 @@ class BleHandler extends Ble.BleDelegate {
         show("Scanning");
         try {
             Ble.setScanState(Ble.SCAN_STATE_SCANNING);
-            _connectionTimer.start(method(:onConnectionTimeout), 10000, false);
+            _phaseTimer.start(method(:onConnectionTimeout), 10000, false);
         } catch (e) { recover("Scan failed", true); }
     }
     function onProfileRegister(uuid, status) {
@@ -156,12 +153,12 @@ class BleHandler extends Ble.BleDelegate {
             System.println("BLE scan ms=" + (System.getTimer() - _phaseStarted));
             _phaseStarted = System.getTimer();
             stopScan();
-            _connectionTimer.stop();
+            _phaseTimer.stop();
             show("Connecting");
             try {
                 _device = Ble.pairDevice(result);
                 if (_device == null) { recover("Pairing unavailable", true); return; }
-                _connectionTimer.start(method(:onConnectionTimeout), 12000, false);
+                _phaseTimer.start(method(:onConnectionTimeout), 12000, false);
             } catch (e) { recover("Pairing failed", true); }
             return;
         }
@@ -170,11 +167,10 @@ class BleHandler extends Ble.BleDelegate {
         if (!owns(device)) { return; }
         if (state != Ble.CONNECTION_STATE_CONNECTED) { recover("Disconnected", _pendingCommand == null || _pendingCommand == CarKeyProfile.CMD_AUTH_ONLY); return; }
         if (_state != STATE_CONNECTING && _state != STATE_IDLE) { return; }
-        _timer.stop(); _connectionTimer.stop();
+        _phaseTimer.stop();
         System.println("BLE connect ms=" + (System.getTimer() - _phaseStarted));
         _phaseStarted = System.getTimer();
         _state = STATE_CONNECTED; _authenticated = false;
-        _compactAuth = false; _earlyProof = null;
         show("Authenticating");
         if (CarKeyProfile.READ_STATUS) { beginAuthentication(); }
         else {
@@ -195,58 +191,73 @@ class BleHandler extends Ble.BleDelegate {
     }
     function onDescriptorWrite(desc, status) {
         if (!_subscribing || !ownsCharacteristic(desc.getCharacteristic())) { return; }
-        _operationTimer.stop(); _subscribing = false;
+        _phaseTimer.stop(); _subscribing = false;
         if (status != Ble.STATUS_SUCCESS) { recover("Subscription failed", true); return; }
         beginAuthentication();
     }
-    private function beginAuthentication() {
-        // Read capability only on Car; Gate keeps its established read protocol.
-        var identity = CarKeyProfile.RECEIPTS ? characteristic(CarKeyProfile.IDENTITY_CHAR_UUID) : null;
-        if (identity != null) {
-            armOperation();
-            try { identity.requestRead(); }
-            catch (e) { recover("Identity read failed", false); }
-            return;
-        }
-        authenticateWithCapabilities();
+    function isChecking() { return _checking; }
+    function isSending() { return _pendingCommand == CarKeyProfile.CMD_PRESS; }
+    function uncertain() { return _uncertainOutcome; }
+    function secondsLeft() {
+        var left = 10000 - (System.getTimer() - _queuedAt);
+        return left > 0 ? (left + 999) / 1000 : 0;
     }
-    private function authenticateWithCapabilities() {
-        if (CarKeyProfile.RECEIPTS && characteristic(CarKeyProfile.RECEIPT_CHAR_UUID) != null) {
-            beginReceipt(1, Cryptography.randomBytes(16));
+    private function beginAuthentication() {
+        if (_checking && System.getTimer() - _sentAt >= 18000) { endCheck(); }
+        if (_checking) {
+            _pendingCommand = CarKeyProfile.CMD_QUERY;
+            show("Checking result");
         } else {
-            _pendingCommand = CarKeyProfile.CMD_AUTH_ONLY; readChallenge();
+            _requestId = Cryptography.randomBytes(16);
+            _pendingCommand = CarKeyProfile.CMD_AUTH_ONLY;
         }
+        readChallenge();
     }
     function sendPress() {
         recordInteraction();
-        _uncertainOutcome = false;
+        if (_checking || isSending()) { return; }
+        if (!configured()) { show("PSK not set"); return; }
         if (_hasPendingPress) {
-            _hasPendingPress = false; _intentTimer.stop(); show("Press canceled"); return;
+            _hasPendingPress = false; _intentTimer.stop(); show("Canceled"); return;
         }
-        _intentTimer.stop(); _intentTimer.start(method(:onQueuedDeadline), 10000, false);
+        _uncertainOutcome = false;
         _queuedAt = System.getTimer();
+        _hasPendingPress = true;
+        _intentTimer.stop();
+        _intentTimer.start(method(:onIntentTick), 1000, true);
         dispatchPress();
     }
-    function onQueuedDeadline() as Void {
-        if (_hasPendingPress) { _hasPendingPress = false; show("Not sent: timed out"); vibrateFailure(); }
+    private function endCheck() {
+        _checking = false; _uncertainOutcome = true; _intentTimer.stop();
+        show("Unable to confirm"); vibrateFailure();
+    }
+    function onIntentTick() as Void {
+        if (_checking) {
+            if (System.getTimer() - _sentAt >= 18000) {
+                var inFlight = _pendingCommand == CarKeyProfile.CMD_QUERY;
+                endCheck();
+                if (inFlight) { recover("Query expired", false); }
+            }
+        } else if (_hasPendingPress) {
+            if (secondsLeft() == 0) {
+                _hasPendingPress = false; _intentTimer.stop(); show("Not sent"); vibrateFailure();
+            } else { WatchUi.requestUpdate(); }
+        } else { _intentTimer.stop(); }
     }
     private function dispatchPress() {
-        if (System.getTimer() - _queuedAt >= 10000) {
-            _hasPendingPress = false; _intentTimer.stop(); show("Not sent: timed out"); return;
-        }
-        if (!configured()) { show("Set PSK in Connect IQ"); return; }
-        if (_pendingCommand == CarKeyProfile.CMD_PRESS) { return; }
-        if (_pendingCommand != null || _subscribing) { _hasPendingPress = true; show("Press queued"); return; }
+        if (!_hasPendingPress || _checking) { return; }
+        if (secondsLeft() == 0) { onIntentTick(); return; }
+        if (_pendingCommand != null || _subscribing) { show("Press queued"); return; }
         if (!isConnected()) {
-            _hasPendingPress = true;
             if (_stopped || _state == STATE_IDLE || _state == STATE_ERROR) { _state = STATE_IDLE; startConnectionWindow(); }
             show("Press queued");
             return;
         }
-        _hasPendingPress = false;
-        _intentTimer.stop();
-        // Keep normal presses on the short command/status path.
+        _hasPendingPress = false; _intentTimer.stop();
+        _requestId = Cryptography.randomBytes(16);
+        _sentAt = System.getTimer();
         _pendingCommand = CarKeyProfile.CMD_PRESS;
+        show("Sending");
         readChallenge();
     }
     private function readChallenge() {
@@ -262,20 +273,10 @@ class BleHandler extends Ble.BleDelegate {
     function onCharacteristicRead(c, status, value) {
         if (!ownsCharacteristic(c)) { return; }
         var uuid = c.getUuid();
-        if (CarKeyProfile.RECEIPTS && uuid.equals(CarKeyProfile.IDENTITY_CHAR_UUID) && _state == STATE_CONNECTED && !_authenticated) {
-            if (status != Ble.STATUS_SUCCESS || !(value instanceof Lang.ByteArray)) { recover("Identity read failed", false); return; }
-            _operationTimer.stop();
-            // Match a complete comma-delimited capability, never a substring.
-            var identity = byteArrayToString(value);
-            _compactAuth = (identity + ",").find(",auth2,") != null;
-            authenticateWithCapabilities();
-        } else if (uuid.equals(CarKeyProfile.CHALLENGE_CHAR_UUID) && _state == STATE_READING_CHALLENGE) {
+        if (uuid.equals(CarKeyProfile.CHALLENGE_CHAR_UUID) && _state == STATE_READING_CHALLENGE) {
             if (status != Ble.STATUS_SUCCESS || !(value instanceof Lang.ByteArray) || value.size() != 16) { recover("Invalid challenge", false); return; }
-            _operationTimer.stop();
-            if (_receiptOp != 0) { sendReceipt(value); } else { sendCommand(value); }
-        } else if (uuid.equals(CarKeyProfile.RECEIPT_CHAR_UUID) && _receiptOp != 0 && _receiptStage == 4) {
-            if (status != Ble.STATUS_SUCCESS) { recover("Receipt read failed", false); return; }
-            finishReceipt(value);
+            _phaseTimer.stop();
+            sendCommand(value);
         } else if (CarKeyProfile.READ_STATUS && uuid.equals(CarKeyProfile.STATUS_CHAR_UUID) && _state == STATE_WAITING_STATUS) {
             if (status != Ble.STATUS_SUCCESS) { recover("Status read failed", false); return; }
             finishStatus(value);
@@ -285,16 +286,22 @@ class BleHandler extends Ble.BleDelegate {
         return StringUtil.convertEncodedString(text, {:fromRepresentation => StringUtil.REPRESENTATION_STRING_PLAIN_TEXT,
             :toRepresentation => StringUtil.REPRESENTATION_BYTE_ARRAY, :encoding => StringUtil.CHAR_ENCODING_UTF8});
     }
+    private function digest(reply, result) {
+        var hmac = new Cryptography.HashBasedMessageAuthenticationCode({:algorithm => Cryptography.HASH_SHA256,
+            :key => utf8(Application.Properties.getValue("psk"))});
+        hmac.update(utf8(reply ? "BLEKEY-V3-ACK" : "BLEKEY-V3")); hmac.update([0]b);
+        hmac.update(utf8(CarKeyProfile.BINDING)); hmac.update([0, _pendingCommand]b);
+        hmac.update(_requestId); hmac.update(_nonce);
+        if (reply) { hmac.update([result]b); }
+        return hmac.digest();
+    }
     private function sendCommand(nonce) {
         try {
-            var hmac = new Cryptography.HashBasedMessageAuthenticationCode({:algorithm => Cryptography.HASH_SHA256,
-                :key => utf8(Application.Properties.getValue("psk"))});
-            hmac.update(utf8("BLEKEY-V2")); hmac.update([0]b);
-            hmac.update(utf8(CarKeyProfile.BINDING)); hmac.update([0, _pendingCommand]b); hmac.update(nonce);
-            var digest = hmac.digest();
+            _nonce = nonce;
+            var tag = digest(false, 0);
             var first = new [17]b; _part2 = new [16]b;
             first[0] = _pendingCommand;
-            for (var i = 0; i < 16; i++) { first[i + 1] = digest[i]; _part2[i] = digest[i + 16]; }
+            for (var i = 0; i < 16; i++) { first[i + 1] = _requestId[i]; _part2[i] = tag[i]; }
             var c = characteristic(CarKeyProfile.COMMAND_PT1_CHAR_UUID);
             if (c == null) { recover("Service cache reset", false); return; }
             _state = STATE_SENDING_COMMAND; _writeStage = 1;
@@ -305,12 +312,6 @@ class BleHandler extends Ble.BleDelegate {
     function onCharacteristicWrite(c, status) {
         if (!ownsCharacteristic(c) || _state != STATE_SENDING_COMMAND) { return; }
         var uuid = c.getUuid();
-        if (uuid.equals(CarKeyProfile.RECEIPT_CHAR_UUID) && _receiptOp != 0) {
-            if (status != Ble.STATUS_SUCCESS) { recover("Receipt write failed", false); return; }
-            _receiptStage++;
-            writeReceiptPart();
-            return;
-        }
         if (_writeStage == 1 && uuid.equals(CarKeyProfile.COMMAND_PT1_CHAR_UUID)) {
             if (status != Ble.STATUS_SUCCESS || _part2 == null) { recover("Write failed", false); return; }
             var second = characteristic(CarKeyProfile.COMMAND_PT2_CHAR_UUID);
@@ -322,50 +323,52 @@ class BleHandler extends Ble.BleDelegate {
         } else if (_writeStage == 2 && uuid.equals(CarKeyProfile.COMMAND_PT2_CHAR_UUID)) {
             if (status != Ble.STATUS_SUCCESS) { recover("Write failed", false); return; }
             _part2 = null; _writeStage = 0; _state = STATE_WAITING_STATUS;
-            armOperation();
+            _phaseTimer.stop();
             if (_earlyStatus != null) { var early = _earlyStatus; _earlyStatus = null; finishStatus(early); }
-            else if (CarKeyProfile.READ_STATUS) { _timer.stop(); _timer.start(method(:readStatus), 100, false); }
+            else if (CarKeyProfile.READ_STATUS) { _phaseTimer.start(method(:readStatus), 100, false); }
+            else { armOperation(); }
         }
     }
     function readStatus() as Void {
         if (_stopped || _state != STATE_WAITING_STATUS) { return; }
         var c = characteristic(CarKeyProfile.STATUS_CHAR_UUID);
         if (c == null) { recover("Status unavailable", false); return; }
+        armOperation();
         try { c.requestRead(); } catch (e) { recover("Status read failed", false); }
     }
     function onCharacteristicChanged(c, value) {
         if (CarKeyProfile.READ_STATUS || !ownsCharacteristic(c) || !c.getUuid().equals(CarKeyProfile.STATUS_CHAR_UUID)) { return; }
-        if (_compactAuth && _receiptOp == 1) {
-            if (_receiptStage < 4) { _earlyProof = value; }
-            else { finishReceipt(value); }
-            return;
-        }
         if (_state == STATE_SENDING_COMMAND && _writeStage == 2) { _earlyStatus = value; }
         else if (_state == STATE_WAITING_STATUS) { finishStatus(value); }
     }
     private function finishStatus(value) {
         if (_pendingCommand == null) { return; }
-        var text = byteArrayToString(value);
-        System.println("BLE status: " + text);
+        if (!(value instanceof Lang.ByteArray) || value.size() != 19 ||
+            value[0] != 0xd3 || value[1] != _pendingCommand) { recover("Invalid reply", false); return; }
+        var result = value[2];
+        var expected = digest(true, result);
+        var difference = 0;
+        for (var i = 0; i < 16; i++) { difference |= expected[i] ^ value[3+i]; }
         var auth = _pendingCommand == CarKeyProfile.CMD_AUTH_ONLY;
-        if (auth && !text.equals("OK:AUTH")) { _hasPendingPress = false; recover("Auth failed", false); return; }
-        if (!auth && !text.equals("OK:PRESSED") && text.find("ERR:") != 0) { return; }
-        _timer.stop(); _operationTimer.stop();
+        if (difference != 0 || (auth && result != 6)) { recover("Unverified reply", false); return; }
+        _phaseTimer.stop();
         _pendingCommand = null; _part2 = null; _earlyStatus = null; _writeStage = 0;
-        _state = STATE_CONNECTED;
+        _requestId = null; _nonce = null;
+        _state = STATE_CONNECTED; _authenticated = true; _retries = 0;
         if (auth) {
-            _authenticated = true; _retries = 0;
-            show(_uncertainOutcome ? "Unable to confirm" : "Authenticated");
+            show(_uncertainOutcome ? "Unable to confirm" : "Ready");
             vibrateConnected();
             if (_hasPendingPress) { dispatchPress(); }
         } else {
-            show(text.equals("OK:PRESSED") ? "Pressed" : "Command failed");
-            if (text.equals("OK:PRESSED")) { vibrateSuccess(); } else { vibrateFailure(); }
+            _checking = false; _intentTimer.stop();
+            _uncertainOutcome = result != 2 && result != 3 && result != 5;
+            if (result == 2) { show("Press accepted"); vibrateSuccess(); }
+            else { show(_uncertainOutcome ? "Unable to confirm" : "Busy / not sent"); vibrateFailure(); }
         }
     }
-    private function armOperation() { _operationTimer.stop(); _operationTimer.start(method(:onOperationTimeout), 5000, false); }
+    private function armOperation() { _phaseTimer.stop(); _phaseTimer.start(method(:onOperationTimeout), 5000, false); }
     function onOperationTimeout() as Void {
-        if (!_stopped && (_subscribing || _pendingCommand != null || _receiptOp != 0 || (_state == STATE_CONNECTED && !_authenticated))) { recover("No confirmation", false); }
+        if (!_stopped && (_subscribing || _pendingCommand != null || (_state == STATE_CONNECTED && !_authenticated))) { recover("No confirmation", false); }
     }
     function onConnectionTimeout() as Void {
         if (!_stopped && (_state == STATE_SCANNING || _state == STATE_CONNECTING)) { recover("Connection timed out", true); }
@@ -386,83 +389,20 @@ class BleHandler extends Ble.BleDelegate {
         var uncertainPress = _pendingCommand == CarKeyProfile.CMD_PRESS;
         System.println("BLE recovery: state=" + _state + " write=" + _writeStage + " " + message);
         _state = STATE_IDLE; // Invalidate state before stop/unpair callbacks.
-        _timer.stop(); _operationTimer.stop(); _connectionTimer.stop();
+        _phaseTimer.stop();
         stopScan(); releaseDevice();
         _authenticated = false; _subscribing = false;
-        _receiptOp = 0; _receiptStage = 0; _receiptMac = null; _earlyProof = null;
         _pendingCommand = null; _part2 = null; _earlyStatus = null; _writeStage = 0;
         if (!preserveQueued || uncertainPress) { _hasPendingPress = false; }
-        if (uncertainPress) { _uncertainOutcome = true; vibrateFailure(); }
+        if (uncertainPress) {
+            // Preserve only the query ID. No reconnect ever reconstructs PRESS.
+            _checking = true;
+            _intentTimer.stop(); _intentTimer.start(method(:onIntentTick), 1000, true);
+        } else if (!_hasPendingPress && !_checking) { _intentTimer.stop(); }
         if (wasReady) { vibrateDisconnected(); }
         show(_uncertainOutcome ? "Unable to confirm" : message);
         _retries++;
-        _timer.start(method(:onReconnectTimer), _retries < 3 ? 1500 : 3000, false);
-    }
-    private function byteArrayToString(bytes as Lang.ByteArray) {
-        var chars = new [bytes.size()];
-        for (var i = 0; i < bytes.size(); i++) { chars[i] = (bytes[i] & 0xff).toChar(); }
-        return StringUtil.charArrayToString(chars);
-    }
-
-    private function beginReceipt(op, id) {
-        _receiptOp = op; _receiptRequestId = id; _receiptStage = 0;
-        _pendingCommand = op == 1 ? CarKeyProfile.CMD_AUTH_ONLY : CarKeyProfile.CMD_PRESS;
-        readChallenge();
-    }
-    private function receiptDigest(reply, result) {
-        var hmac = new Cryptography.HashBasedMessageAuthenticationCode({:algorithm => Cryptography.HASH_SHA256,
-            :key => utf8(Application.Properties.getValue("psk"))});
-        hmac.update(utf8(reply ? "BLEKEY-RCP1-ACK" : "BLEKEY-RCP1"));
-        hmac.update([0]b); hmac.update(utf8("car-main")); hmac.update([0, _receiptOp]b);
-        hmac.update(_receiptRequestId); hmac.update(_receiptNonce);
-        if (reply) { hmac.update([result]b); }
-        return hmac.digest();
-    }
-    private function sendReceipt(nonce) {
-        _receiptNonce = nonce;
-        _receiptMac = receiptDigest(false, 0);
-        _receiptStage = 1; _state = STATE_SENDING_COMMAND;
-        writeReceiptPart();
-    }
-    private function writeReceiptPart() {
-        armOperation();
-        try {
-            var c = characteristic(CarKeyProfile.RECEIPT_CHAR_UUID);
-            if (c == null) { recover("Receipt unavailable", false); return; }
-            if (_receiptStage == 4) {
-                if (_compactAuth) {
-                    if (_earlyProof != null) { var proof = _earlyProof; _earlyProof = null; finishReceipt(proof); }
-                } else { c.requestRead(); }
-                return;
-            }
-            var packet = new [_receiptStage == 2 ? 18 : 17]b;
-            packet[0] = _receiptStage == 1 ? 0xf0 : (_receiptStage == 2 ? (_compactAuth ? 0xf4 : 0xf1) : 0xf2);
-            if (_receiptStage == 2) { packet[1] = _receiptOp; }
-            for (var i = 0; i < 16; i++) {
-                if (_receiptStage == 1) { packet[i + 1] = _receiptRequestId[i]; }
-                else if (_receiptStage == 2) { packet[i + 2] = _receiptMac[i]; }
-                else { packet[i + 1] = _receiptMac[i + 16]; }
-            }
-            c.requestWrite(packet, {:writeType => Ble.WRITE_TYPE_WITH_RESPONSE});
-        } catch (e) { recover("Receipt exchange failed", false); }
-    }
-    private function finishReceipt(value) {
-        if (!(value instanceof Lang.ByteArray) || value.size() != 19 || value[0] != 0xb1 || value[1] != _receiptOp) {
-            recover("Untrusted receipt", false); return;
-        }
-        var digest = receiptDigest(true, value[2]);
-        var difference = 0;
-        for (var i = 0; i < 16; i++) { difference |= digest[i] ^ value[i + 3]; }
-        if (difference != 0) { recover("Untrusted receipt", false); return; }
-        _operationTimer.stop();
-        var op = _receiptOp; var result = value[2];
-        _receiptOp = 0; _receiptStage = 0; _pendingCommand = null; _state = STATE_CONNECTED;
-        if (op != 1 || result != 6) { recover("Device proof failed", false); return; }
-        _authenticated = true; _retries = 0;
-        System.println("BLE auth ms=" + (System.getTimer() - _phaseStarted) + " compact=" + _compactAuth);
-        show(_uncertainOutcome ? "Unable to confirm" : "Authenticated");
-        vibrateConnected();
-        if (_hasPendingPress) { dispatchPress(); }
+        _phaseTimer.start(method(:onReconnectTimer), _retries < 3 ? 1500 : 3000, false);
     }
     private function vibrateConnected() { vibratePattern([new Toybox.Attention.VibeProfile(100, 80)]); }
     private function vibrateDisconnected() { vibratePattern([new Toybox.Attention.VibeProfile(100, 80), new Toybox.Attention.VibeProfile(0, 60), new Toybox.Attention.VibeProfile(100, 80)]); }

@@ -14,6 +14,7 @@ internal class DeviceCardLayout(
     private val details: View,
     private val action: Button,
     private val status: TextView,
+    private val hasSettings: Boolean = false,
 ) : LinearLayout(context) {
     init {
         gravity = Gravity.CENTER_VERTICAL
@@ -31,7 +32,8 @@ internal class DeviceCardLayout(
         val width = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
         // Use the actual scaled font metrics, including Android's nonlinear font scaling.
         val labelWidth = maxOf(dp(110), ceil(status.paint.measureText("Reconnecting…") * 1.1f).toInt())
-        val stacked = width - dp(48 + 14 + 8) - actionWidth < labelWidth
+        val stacked = if (hasSettings) width - dp(128) - actionWidth < maxOf(dp(225), labelWidth)
+            else width - dp(48 + 14 + 8) - actionWidth < labelWidth
         orientation = if (stacked) VERTICAL else HORIZONTAL
         (details.layoutParams as LayoutParams).apply {
             this.width = if (stacked) LayoutParams.MATCH_PARENT else 0
@@ -39,7 +41,7 @@ internal class DeviceCardLayout(
         }
         (action.layoutParams as LayoutParams).apply {
             this.width = if (stacked) LayoutParams.MATCH_PARENT else actionWidth
-            topMargin = if (stacked) dp(12) else 0
+            topMargin = if (stacked) dp(16) else 0
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }

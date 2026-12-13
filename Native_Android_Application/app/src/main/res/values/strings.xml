@@ -2,4 +2,7 @@
     <string name="log_choose_day">Choose day…</string>
     <string name="log_all_dates">All dates</string>
     <string name="log_entry_count">%1$d entries • %2$s</string>
+    <string name="dashboard_add_device">+ Add device</string>
+    <string name="dashboard_ready">%1$d of %2$d ready</string>
+    <string name="dashboard_action">%1$s %2$s</string>
 </resources>

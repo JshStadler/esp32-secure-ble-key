@@ -41,7 +41,7 @@ internal class FirmwareUpdatePanel(private val activity: Activity, private val p
             val selected = release
             if (profile.supportsBleOta && selected != null) download(selected)
             else {
-                val source = selected?.let { "${it.releaseUrl.replace("/releases/tag/", "/blob/")}/ESPHome_Gate_Firmware/centurion-d5-evo-ble-v2.yaml" }
+                val source = selected?.let { "${it.releaseUrl.replace("/releases/tag/", "/tree/")}/ESPHome_Gate_Firmware" }
                     ?: FirmwareUpdates.GATE_SOURCE
                 runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source))) }
             }
@@ -57,7 +57,7 @@ internal class FirmwareUpdatePanel(private val activity: Activity, private val p
         action.isEnabled = if (!profile.supportsBleOta) true else selected != null &&
             (current == null || selected.version > current) && installed()?.otaState != "pending"
         if (installed()?.otaState == "pending") status.append("\nWait for the current firmware's startup health check.")
-        if (!profile.supportsBleOta) status.append("\nInstall through ESPHome. Older gate firmware does not report its revision over BLE.")
+        if (!profile.supportsBleOta) status.append("\nInstall the full gate folder through ESPHome, including the two headers and components.")
         retry.isEnabled = true
     }
     private fun check(force: Boolean) {

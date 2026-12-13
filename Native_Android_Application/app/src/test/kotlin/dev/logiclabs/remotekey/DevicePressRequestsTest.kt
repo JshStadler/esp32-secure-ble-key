@@ -8,7 +8,7 @@ class DevicePressRequestsTest {
         val presses = DevicePressRequests()
         val request = presses.begin("car", 0, 90_000)!!
         assertTrue(request.claim(89_999))
-        assertEquals(8_000, request.resultDelay(89_999))
+        assertEquals(18_000, request.resultDelay(89_999))
         assertFalse(request.claim(90_000))
         presses.finish("car")
         assertFalse(presses.begin("car", 100_000, 2_000)!!.claim(102_000))

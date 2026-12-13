@@ -12,7 +12,7 @@ internal object WidgetStatusText {
     fun tone(message: String, connected: Boolean = false): Tone = when {
         message.startsWith("Pressed") -> Tone.CONFIRMED
         message.startsWith("Connecting") -> Tone.CONNECTING
-        message.startsWith("Sending") -> Tone.SENDING
+        message.startsWith("Sending") || message.startsWith("Checking") -> Tone.SENDING
         message.startsWith("Unable to confirm") || message.startsWith("Not sent") || message.startsWith("Canceled") -> Tone.ERROR
         connected -> Tone.CONNECTED
         else -> Tone.IDLE
@@ -28,7 +28,7 @@ internal object WidgetStatusText {
     }
     fun compactLabel(message: String): String = when (tone(message)) {
         Tone.CONNECTING -> if (message.startsWith("Connecting only")) "Link…" else "Wait…"
-        Tone.SENDING -> "Send…"
+        Tone.SENDING -> if (message.startsWith("Checking")) "Check…" else "Send…"
         Tone.CONFIRMED -> "Done"
         Tone.ERROR -> when {
             message.startsWith("Unable to confirm") -> "Check"

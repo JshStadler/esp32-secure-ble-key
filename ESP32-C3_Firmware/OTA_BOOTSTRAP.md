@@ -1,72 +1,53 @@
 # Car BLE OTA bootstrap
 
-## API-v2 migration order
+## Install the 3.0 bootstrap over USB
 
-The API-v2-only phone and watch releases cannot authenticate an older API-v1
-Car firmware. Upgrade the Car before replacing the client apps:
+See [the upgrade guide](../UPGRADE_V3.md) before changing the phone or watch.
+Use a 4 MiB ESP32-C3 with the project's partition layout. Keep the original
+firmware signing key private for later OTA builds. This project uses signed
+updates and retains USB recovery.
 
-- If its current identity advertises `ota1` and it already has the dual-OTA
-  partition layout, use BLE Key 2.3.6 (or another v1-capable build) to install
-  the signed API-v2 `firmware.bin` over BLE.
-- If it still has the original single-app partition layout, perform the
-  one-time USB migration below. That layout cannot update itself over BLE.
+### Existing board
 
-Confirm the Car reconnects after the firmware upgrade, then install BLE Key
-2.4.0 and the API-v2 Car watch app. All later signed `firmware.bin` files can
-be sent from the Android app over BLE.
-
-## Before the USB flash
-
-1. Do not erase flash when migrating an installed Car ESP. The four-file flash
-   below does not write the NVS partition at `0x9000`, so the existing PSK is
-   retained. The supplied firmware deliberately contains the non-working
-   `CHANGE_ME_before_flashing_32chars!` fallback instead of embedding a real
-   credential.
-2. For a factory-fresh or previously erased ESP, set `DEFAULT_PSK` in
-   `main/main.c` before compiling, or add a separate secure provisioning flow.
-   Otherwise no client will know the placeholder key.
-3. Keep `secure_boot_signing_key.pem` private. The same key is required for
-   every future BLE-OTA image. Its Base64 representation is stored as the
-   encrypted GitHub Actions secret `ESP_FIRMWARE_SIGNING_KEY_BASE64`; the
-   decoded local key remains ignored by Git. Keep an additional encrypted
-   offline backup.
-4. Keep hardware Secure Boot disabled for this prototype. Signed updates are
-   verified, but a USB recovery flash remains possible.
-
-## One-time USB migration
-
-From this directory run:
+From the extracted release's `Car` directory, put the ESP in download mode.
+Replace `COMx` with its serial port. Use esptool 4.x and these four separate
+segments to leave the existing NVS partition intact.
 
 ```powershell
-platformio run --target upload
-```
-
-The full upload writes these required pieces together:
-
-| Flash offset | Release file | Purpose |
-|---:|---|---|
-| `0x00000` | `car-api-v2-bootloader-0x0000.bin` | OTA-aware ESP-IDF bootloader containing the update verification configuration |
-| `0x08000` | `car-api-v2-partitions-0x8000.bin` | Dual-slot partition table |
-| `0x0f000` | `car-api-v2-otadata-0xf000.bin` | Initial OTA selection metadata |
-| `0x20000` | `car-api-v2-firmware-0x20000.bin` | Signed API-v2 application in `ota_0` |
-
-Do not flash only the application during this first migration. The new
-bootloader, partition table, and OTA metadata are all required. Do not select
-an erase-all option: the existing PSK is stored in the untouched NVS partition.
-
-With `esptool` and the ESP in download mode, replace `COMx` and run:
-
-```powershell
-esptool --chip esp32c3 --port COMx --baud 460800 write_flash `
+esptool.py --chip esp32c3 --port COMx --baud 460800 write_flash `
   --flash_mode dio --flash_freq 80m --flash_size keep `
-  0x00000 car-api-v2-bootloader-0x0000.bin `
-  0x08000 car-api-v2-partitions-0x8000.bin `
-  0x0f000 car-api-v2-otadata-0xf000.bin `
-  0x20000 car-api-v2-firmware-0x20000.bin
+  0x00000 bootloader.bin `
+  0x08000 partitions.bin `
+  0x0f000 ota_data_initial.bin `
+  0x20000 BLE-Car-Key-v3.0.0-signed-ota.bin
 ```
 
-The release deliberately does not include a merged full-flash image. A merged
-image fills the gaps between segments and can overwrite NVS, losing the PSK.
+Do not erase all flash or use a merged image. Both can destroy the stored
+key. A source build can also be installed from `ESP32-C3_Firmware` with
+`platformio run --target upload` using the correct signing key.
+
+### Blank board only
+
+The signed application has no working fallback key. Generate a fresh random
+32-character hexadecimal PSK in a password manager. From the release or
+repository root, with Python 3.10+ on Windows, run the helper interactively.
+
+```powershell
+py -m pip install esp-idf-nvs-partition-gen==0.4.0
+py tools/provision_car.py "$env:LOCALAPPDATA\car-private-nvs.bin"
+```
+
+Enter the key at the hidden prompts. This creates a **plaintext** partition
+file outside the project. Keep it private. For this blank board only, insert
+the following additional line between `partitions.bin` and `ota_data_initial.bin`
+in the USB command above.
+
+```powershell
+  0x09000 "$env:LOCALAPPDATA\car-private-nvs.bin" `
+```
+
+Reset the board and use the identical PSK in each authorized client. Remove
+the private image when finished. Never include it in a release or commit.
 
 ## Partition layout
 
@@ -90,7 +71,7 @@ embedded RSA signature before changing boot slots. A failed or interrupted
 transfer leaves the currently running slot intact.
 
 The release copy intended for subsequent BLE OTA is
-`release-builds/BLE-Car-Key-APIv2-signed-ota.bin`. Do not use the bootloader,
+`Car/BLE-Car-Key-v3.0.0-signed-ota.bin`. Do not use the bootloader,
 partition-table, or OTA-metadata binaries in the mobile OTA picker.
 
 Reinstalling the same signed application image is supported and is a useful

@@ -1,21 +1,29 @@
-<h1>
-  <img src="https://github.com/user-attachments/assets/df0752f4-f48e-4ef4-8ece-912d6552f2eb"
-       width="48"
-       align="left"
-       style="margin-right: 12px;" />
-  ESP32 Secure BLE Key
-</h1>
+# Remote Key 3.0
 
-ESP32 Secure BLE Key is an open-source Bluetooth Low Energy access-control system that uses an ESP32-C3, a native Kotlin Android app, and a Garmin Connect IQ watch app. It authenticates commands using HMAC-SHA256 challenge-response authentication and can trigger a car remote, gate, garage door, or similar low-voltage control.
+Remote Key lets a phone or watch press a physical remote button over Bluetooth
+Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
+controls a Centurion gate and reports its controller state. Both work locally
+without a cloud account. The car project does not control ignition.
 
-While designed for automotive use, the system can be adapted to any application requiring a secure BLE-triggered action, such as doors, gates, or other access control systems.
-*(This is not for keyless ignition/starting.)*
+**Upgrade the firmware before replacing your apps.** The 3.0 clients and
+firmware use a new command protocol. See the [installation and test guide](UPGRADE_V3.md)
+for the order of operations, USB recovery, and first-time key setup.
 
-Designed for both convenience and security:
-- No need to carry physical keys for everyday access
-- Lost keys alone cannot unlock the car without the additional authentication layer
-- Access can be restored on a new device if your phone or watch is lost, with proper authentication
-- Power-optimised for always-on operation in a parked vehicle
+## What changes in 3.0
+
+- The dashboard shows ready devices, live gate state, an explicit setup
+  action, a per-device countdown and a cancel button while a press is queued.
+  Saving a key never doubles as a press.
+- A phone or watch can distinguish a verified acceptance, a busy device and an
+  unknown result. If the link breaks it can check the original transaction
+  without sending a second press. Both firmware targets run the same code.
+- Car and Gate authenticate both sides of the exchange. The request still
+  fits a single write at MTU 36 or two writes at MTU 23. Acknowledgements fit
+  the smallest supported MTU.
+- The Garmin apps share one view and BLE state machine. SELECT queues or
+  cancels a press. The display distinguishes sending from checking a result.
+- Blank boards can be provisioned separately from the signed application.
+  Production binaries do not need device-specific credentials.
 
 ## 🛠️ How It Works
 
@@ -31,7 +39,7 @@ Android_Flutter_Application/     LEGACY Flutter mobile app — unsupported
 Garmin_Watch_App/                Garmin Connect IQ car watch app
 Garmin_Gate_Watch_App/           Garmin Connect IQ gate watch app
 ESP32-C3_Firmware/               ESP32-C3 ESP-IDF firmware (PlatformIO) — recommended
-ESPHome_Gate_Firmware/            ESPHome gate BLE API-v2 firmware
+ESPHome_Gate_Firmware/            ESPHome gate BLE API-v3 firmware
 ESP32_Arduino_Firmware/          LEGACY ESP32 Arduino proof of concept — unsupported
 ESP32-C3_Arduino_Firmware/       LEGACY ESP32-C3 Arduino proof of concept — unsupported
 ```
@@ -45,35 +53,18 @@ ESP32-C3_Arduino_Firmware/       LEGACY ESP32-C3 Arduino proof of concept — un
 > and migration only. New development and release APKs use
 > `Native_Android_Application/`.
 
-## 🔒 Security
+## Authentication and recovery
 
-Both Car and Gate now use API v2:
+Each remote has its own secret. A random challenge, device family, operation
+and random request ID are authenticated with HMAC-SHA256. The device returns
+an authenticated result tied to that exchange. See [PROTOCOL.md](PROTOCOL.md)
+for packet layouts, timeouts and security limitations.
 
-1. The ESP32 generates a random 16-byte nonce
-2. The phone/watch authenticates the API-v2 domain, device binding, exact
-   command, and nonce with HMAC-SHA256
-3. The phone/watch sends the HMAC along with a command byte
-4. The ESP32 verifies using constant-time comparison
-5. The nonce is rotated unconditionally after every verification attempt (success or failure) to prevent replay
-
-Car uses the `car-main` binding and Gate uses `gate-main`, preventing a valid
-response from being redirected between devices or actions. See
-[PROTOCOL.md](PROTOCOL.md) for the byte-exact definition.
-
-Additional protections include optional device-authentication gating on the phone
-(fingerprint, face, or device PIN), Car auto-disconnect timeouts (20s unauthenticated,
-30min authenticated inactivity), and secure storage for the PSK on both the phone/watch and
-ESP32 (stored in NVS). The app gate can be disabled for faster frequent use;
-changing the PSK always requires device authentication.
-
-The PSK can be updated over BLE from the phone app after initial setup. Version
-2.6.0 encrypts and authenticates the replacement and verifies a signed storage
-receipt before saving it on the phone. See [PROTOCOL.md](PROTOCOL.md).
-
-> **Provisioning:** The public placeholder PSK is disabled. Release OTA images
-> require an existing key in NVS. For a fresh device, customize `DEFAULT_PSK`
-> privately before building and flashing; never commit that key. Preserve NVS
-> when updating an existing device.
+The default Android launch gate uses device authentication. The app stores
+keys with Android Keystore. A car key change requires device authentication
+and keeps both candidate keys encrypted until a verified receipt or recovery.
+Use **Recover key** after an interruption. Gate keys are managed in ESPHome.
+Keep an independent key backup and retain physical access during migration.
 
 ## ⚡ Power Efficiency (ESP32-C3)
 
@@ -98,42 +89,10 @@ Achieved through ESP-IDF features unavailable in the Arduino framework:
 - No three-hour scheduled restart; watchdog and BLE health recovery remain active
 - Daily fallback restart deferred during firmware transfer, button pulse, or pending press confirmation
 
-## Responsive Car presses (v2.8.1)
+## Device health and updates
 
-Android and Garmin Car use the short authenticated command/status path for
-normal presses. Android uses its ready connection's fresh nonce and sends one
-command write (two fragments at MTU 23); Garmin reads a challenge and sends two
-fragments. The existing ESP status reports the result without receipt polling
-or a follow-up acknowledgment exchange. If the response is lost, the client
-shows **Unable to confirm** and never automatically repeats the press.
-
-The v2.8.0 receipt exchange added several BLE round trips and noticeable delay
-on real connections, so v2.8.1 clients no longer use it for presses. The Car's
-30-second RAM receipt support remains available to older clients. Authenticated
-device proof and interrupted PSK-change recovery remain in use. No firmware
-update is needed for the v2.8.1 client changes.
-
-Unsent queued presses expire after ten seconds. Tap **Cancel** on Android, or
-press SELECT again on the watch, to cancel a queued action. Android keeps an
-explicit pending press alive after Home or Recents, within its original deadline.
-Cancel, Bluetooth off, closing the app task or activity teardown revokes an unsent
-press. Gate keeps its existing response protocol.
-
-PSK changes now require a connected Car running v2.8.0. The phone durably keeps
-encrypted old/candidate keys until the change is confirmed and saved. After
-an interruption, use **Device Settings > Recover interrupted PSK change** to
-verify which key is installed without pressing the remote. Customized bootstrap
-keys are saved to NVS on first boot; storage failure disables commands. See
-[v2.8.0 release notes](RELEASE_NOTES_v2.8.0.md) for upgrade order and the
-existing-installation provisioning caveat.
-
-## Device health and OTA confirmation (v2.7.0)
-
-Android 2.8.7 also supports both gate BLE signal directions under **Device
-settings > Device health and BLE signal**, using the updated [ESPHome gate
-package](ESPHome_Gate_Firmware/README.md). Older gate firmware still shows the
-signal received by the phone. Gate diagnostics run only on explicit requests;
-this feature does not change transmit power, advertising or relay behavior.
+Open **Device health and BLE signal** on a gate to see the radio measurements
+in both directions. These diagnostics run on explicit requests.
 
 In the Android app, open a Car device's **Settings > Device health and firmware
 version**. Opening this view requests one authenticated snapshot. **Refresh**
@@ -143,9 +102,7 @@ health data. Closing the view cancels a request waiting for a connection.
 The view shows the **running firmware version**, build fingerprint, OTA validation
 state, uptime, last reset reason, free/minimum memory, BLE connection count, and
 advertising/stale-connection recovery counts. Requested snapshots are included
-in the diagnostic log for export. Older Car firmware shows an upgrade message.
-Gate firmware and Garmin apps remain compatible and do not need an update for
-this feature.
+in the diagnostic log for export.
 
 After BLE OTA, keep power stable and allow about one minute after reboot before
 refreshing this view. Check that the expected version is running and **OTA status:
@@ -171,9 +128,6 @@ The health snapshot reports the current advertising mode and saved intervals.
 Reading it does not extend the recent-activity window. Connection/disconnection
 events and authenticated commands do extend that window. A BLE timer switches
 to inactive mode at the chosen deadline, with maintenance as a fallback.
-Only the Android APK and Car OTA application need updating: existing OTA
-partitions, wiring, and Garmin apps are unchanged. No USB migration is needed
-on a Car already running the project's signed API-v2 BLE OTA firmware.
 
 ## 🖥️ Hardware
 
@@ -205,7 +159,6 @@ Wire GPIO 5 to the **other leg** (the encoder input side).
 
 > **Note:** If your remote operates at a different voltage than 3.3V, you'll need a relay or N-Channel MOSFET (e.g. BS170) between the GPIO and the button, plus a separate regulator for the remote.
 
-<img width="360" height="506" alt="image" src="https://github.com/user-attachments/assets/f285ad65-6825-4cf8-b721-fcc585502ffc" />
 
 ## 🚀 Getting Started
 
@@ -213,17 +166,10 @@ Wire GPIO 5 to the **other leg** (the encoder input side).
 
 **Requirements:** [PlatformIO](https://platformio.org/) (CLI or VS Code extension). The ESP-IDF toolchain is installed automatically by PlatformIO on first build.
 
-1. Open `ESP32-C3_Firmware/` in PlatformIO
-2. Edit `main/main.c` and change `DEFAULT_PSK` to your own secret (32+ characters recommended)
-3. Optionally adjust `BUTTON_GPIO`, `BUTTON_ACTIVE_HIGH`, `BUTTON_PULSE_MS`, `BLE_DEVICE_NAME`, and other configuration constants near the top of the file
-4. Build and flash:
-   ```
-   pio run -e esp32c3 -t upload
-   ```
-5. Production builds disable the application USB Serial/JTAG controller and
-   serial console for minor power savings while preserving ROM USB recovery.
-   To enable logging during development, see `BUILD_NOTES.md` for the debug
-   build steps.
+Build from `ESP32-C3_Firmware/` with `pio run -e esp32c3`. Keep the sibling
+`ESPHome_Gate_Firmware/` folder in place for the shared protocol header.
+Use the [upgrade guide](UPGRADE_V3.md) to choose the correct installation
+method for an existing ESP or a blank board.
 
 The first upgrade from the original single-app layout to signed BLE OTA needs
 four USB-flashed binaries at specific offsets while preserving NVS. See
@@ -247,7 +193,7 @@ Remote Key has no ads. Privacy and support: **info@6675162.xyz**. The
 [privacy policy](Native_Android_Application/app/src/main/res/raw/privacy_policy.html)
 is also available offline inside the app.
 
-Download the current APK from [GitHub Releases](https://github.com/JshStadler/esp32-secure-ble-key/releases), or build it with JDK 17 and Android SDK 36.
+Use the 3.0 APK or build it with JDK 17+ and Android SDK 36.
 
 ```powershell
 cd Native_Android_Application
@@ -280,10 +226,10 @@ entries and filter details. **Clear** also respects the selected filters.
 Diagnostics remain available for 24 hours, operations for seven days, and
 locations for the latest 30 sessions; filters cannot recover expired records.
 
-The dashboard starts with Car and Gate cards, but cards can be renamed, removed,
+Choose your device types on first launch. Cards can be renamed, removed,
 or extended with additional Standalone or ESPHome devices. Each card keeps its
 own encrypted PSK, BLE address, history filter, and location preference. The
-Gate card displays authenticated live controller state, while Standalone car
+Gate card displays live controller state after authentication, while Standalone car
 firmware can be updated in-app using signed BLE OTA images.
 
 Switching away keeps phone connections available for two minutes. Returning
@@ -291,7 +237,6 @@ within that window reuses them; otherwise the app reconnects when opened.
 Android shows a quiet connection-service notification during the grace period.
 An active firmware update finishes before the timeout disconnects the car.
 
-<img width="360" height="746" alt="image" src="https://github.com/user-attachments/assets/c017401e-025e-4bce-90b5-59f338a4a504" />
 
 
 ### ⌚ Garmin Watch App
@@ -309,15 +254,14 @@ app after installation. The value is entered through a masked password setting;
 use the Car PSK for BLE Car Key and the Gate PSK for BLE Gate Key. The two apps
 have separate identities and can be installed together.
 
-**Controls:**
-- **SELECT** — send unlock command (works whether connected or disconnected; auto-connects if needed)
-- **BACK** — exit app (preserves BLE pairing for fast reconnect on next launch)
-- **MENU** (long-press UP) — force unpair, useful after firmware updates that change the GATT service table
+- **SELECT** sends a press when ready or queues it for up to ten seconds.
+  Press SELECT again to cancel a queued press. While a request is being
+  sent or checked, SELECT cannot start another.
+- **BACK** exits the app. Healthy pairings are retained.
+- **MENU** (long-press UP) resets pairing when no press is in flight.
 
-The watch retains healthy pairings across app sessions and discards stalled
-connections automatically. Each launch authenticates before showing ready;
-actual connection time depends on the watch and radio environment.
-Both watch apps close and disconnect after two minutes without user input.
+Each launch authenticates before showing Ready. Both watch apps close after
+two minutes of inactivity.
 
 For a watch connection timeout, first record whether the screen stays at
 Scanning, reaches Connecting, or reaches Authenticating. In the current watch
@@ -335,47 +279,11 @@ application crashes, rather than ordinary connection timeouts. Do not delete
 PRG, SET or DAT files to enable logging. Record the watch software/app versions
 and the gate's reported BLE build, and correlate attempts with ESPHome logs.
 
-<img width="360" height="539" alt="image" src="https://github.com/user-attachments/assets/28264123-9bf5-41ac-bad2-cb6732b7731b" />
 
-## 📡 BLE Service Details
+## BLE service details
 
-| Characteristic | UUID (suffix) | Properties | Purpose |
-|---|---|---|---|
-| Challenge | `...7891` | Read, Notify | 16-byte random nonce |
-| Command | `...7892` | Write, WriteNR | 1-byte command + 32-byte HMAC (single write) |
-| Status | `...7893` | Read, Notify | Result of last operation |
-| PSK Update | `...7894` | Write | Encrypted and authenticated PSK2 key change |
-| Command Pt1 | `...7895` | Write, WriteNR | Split write path: 1-byte cmd + first 16 HMAC bytes |
-| Command Pt2 | `...7896` | Write, WriteNR | Split write path: last 16 HMAC bytes |
-
-Service UUID: `a1b2c3d4-e5f6-7890-abcd-ef1234567890`
-
-The ESPHome gate uses the distinct API-v2 service UUID
-`b1b2c3d4-e5f6-7890-abcd-ef1234567890`. Packet sizes and characteristic
-suffixes remain the same across the two API-v2 device families.
-
-The split Pt1/Pt2 path exists because Garmin Connect IQ doesn't expose MTU negotiation, leaving the watch stuck at the default 23-byte ATT MTU. A 33-byte command can't fit in a single write at that MTU, so the watch sends it as two writes. The phone app uses the single-write path since it can negotiate a larger MTU.
-
-### Commands
-
-- `0x01` — Authenticate only (no button press)
-- `0x02` — Authenticate and press remote button
-
-> **Note:** Additional commands will be needed for multi-button remotes or additional triggers.
-
-### Status messages
-
-| Status              | Meaning                                            |
-|---------------------|----------------------------------------------------|
-| `READY`             | Device booted, awaiting commands                   |
-| `OK:AUTH`           | Authentication succeeded (no action)               |
-| `OK:PRESSED`        | Button press triggered                             |
-| `PSK2:OK:<tag>`     | Authenticated receipt: new PSK persisted          |
-| `PSK2:FAIL:<tag>`   | Authenticated receipt: previous PSK remains active |
-| `ERR:AUTH`          | HMAC verification failed                           |
-| `ERR:BUSY`          | Button press rejected — previous press still active |
-| `ERR:UNKNOWN_CMD`   | Unrecognised command byte                          |
-| `ERR:PSK_FORMAT`    | PSK update payload malformed                       |
+See [API 3.0](PROTOCOL.md) for service UUIDs, the command format, receipt
+recovery, and the separate radio, OTA and PSK update protocols.
 
 ## 🧰 Configuration
 
@@ -383,7 +291,7 @@ Key constants in `main/main.c`:
 
 | Constant | Default | Description |
 |---|---|---|
-| `DEFAULT_PSK` | `CHANGE_ME_before_flashing_32chars!` | Pre-shared key (change before flashing) |
+| `DEFAULT_PSK` | `CHANGE_ME_before_flashing_32chars!` | Disabled fallback. Provision NVS separately |
 | `BUTTON_GPIO` | `GPIO_NUM_5` | GPIO pin wired to remote button |
 | `BUTTON_ACTIVE_HIGH` | `true` | `true` if button connects to VCC, `false` if to GND |
 | `BUTTON_PULSE_MS` | `300` | Button press duration in ms |
@@ -398,7 +306,6 @@ Key constants in `main/main.c`:
 | `MAX_CONNECTIONS` | `3` | Simultaneous BLE connections |
 | `UNAUTH_TIMEOUT_SEC` | `20` | Absolute deadline to authenticate |
 | `AUTH_TIMEOUT_SEC` | `1800` | Authenticated inactivity timeout |
-| `RESTART_INTERVAL_SEC` | `10800` | Soft restart when idle (3 hours) |
 | `HARD_RESTART_SEC` | `86400` | Restart after 24 hours, deferred during OTA/button pulse |
 | `PM_MAX_FREQ_MHZ` | `80` | DFS max CPU frequency |
 | `PM_MIN_FREQ_MHZ` | `10` | DFS min CPU frequency |
@@ -413,7 +320,7 @@ The native Android app and standalone ESP firmware support authenticated transmi
 power selection through **Device health → Radio settings**. The default remains
 +3 dBm; selectable levels are -12 through +9 dBm in 3 dB steps. Health reports the
 saved target separately from the controller's advertising and connection power.
-The firmware retains older app/watch compatibility. Gate firmware is unchanged.
+The radio configuration settings also apply to version 3.
 
 Regression checks cover delayed Android RSSI callbacks, legacy radio migration,
 invalid power values, authenticated packet vectors, all active connection handles,

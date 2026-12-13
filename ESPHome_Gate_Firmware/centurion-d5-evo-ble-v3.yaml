@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v2.8.12-update-metadata"
+  gate_ble_build: "gate-ble-v3.0.0-receipts"
 
   # Gate LED pulse-meter decoder tuning. pulse_meter captures rising edges
   # in its ISR path; the shared binary sensor is only used to determine the
@@ -19,7 +19,7 @@ substitutions:
   relay_4_pin: GPIO26
   led_pin: GPIO23
   bell_pin: GPIO19
-  # API-v2 gate keyring. Empty PSKs disable their slots. Keep slot 1 as the
+  # API-v3 gate keyring. Empty PSKs disable their slots. Keep slot 1 as the
   # generic fallback, or give every phone/watch its own named secret.
   # Event IDs must use lowercase letters, numbers and underscores only.
   gate_ble_key_1_name: "BLE Remote"
@@ -45,6 +45,9 @@ esphome:
   min_version: 2026.10.0
   includes:
     - <esp_bt.h>
+    - <esp_timer.h>
+    - key_v3.h
+    - gate_mac.h
   on_boot:
     - priority: 600
       then:
@@ -66,7 +69,8 @@ esphome:
             id(gate_ble_status).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
                 if (id(gate_ble_conn_ids)[slot] == conn_id) {
-                  id(gate_ble_status).set_value(id(gate_ble_statuses)[slot]);
+                  const auto &status = id(gate_ble_statuses)[slot];
+                  id(gate_ble_status).set_value(std::vector<uint8_t>(status.begin(), status.end()));
                   return;
                 }
               }
@@ -100,7 +104,7 @@ esphome:
               }
               id(gate_ble_signal_value).set_value(std::vector<uint8_t>{});
             });
-            ESP_LOGW("gate_ble", "BUILD ${gate_ble_build}: API v2 ready; max BLE clients = 5");
+            ESP_LOGW("gate_ble", "BUILD ${gate_ble_build}: API v3 ready; max BLE clients = 5");
         - delay: 1s
         - lambda: |-
             const esp_err_t default_result =
@@ -164,10 +168,6 @@ web_server:
     password: !secret web_server_password
     type: digest
 
-# Load ESPHome's built-in HMAC-SHA256 helper. All protocol state remains in
-# globals below, allowing this firmware to stay in one YAML file.
-hmac_sha256:
-
 globals:
   - id: gate_ble_conn_ids
     type: 'std::array<uint16_t, 5>'
@@ -201,7 +201,7 @@ globals:
     type: 'std::array<uint8_t, 5>'
     restore_value: false
     initial_value: '{0}'
-  - id: gate_ble_split_hmac_part1
+  - id: gate_ble_request_id
     type: 'std::array<std::array<uint8_t, 16>, 5>'
     restore_value: false
     initial_value: '{0}'
@@ -260,10 +260,8 @@ esp32_ble:
 
 external_components:
   - source:
-      type: git
-      url: https://github.com/JshStadler/esp32-secure-ble-key
-      ref: 3516cf15fcbd52c2322b778ae7788487522cb333
-      path: ESPHome_Gate_Firmware/components
+      type: local
+      path: components
     components: [gate_ble_signal]
 
 gate_ble_signal:
@@ -274,7 +272,7 @@ gate_ble_signal:
 esp32_ble_server:
   id: gate_ble_server
   manufacturer: "JshStadler"
-  model: "Secure BLE Gate API v2"
+  model: "Secure BLE Gate API v3"
   max_clients: 5
   on_connect:
     - lambda: |-
@@ -322,7 +320,7 @@ esp32_ble_server:
           }
         }
   services:
-    # Gate-specific API-v2 UUID family. The car keeps the a1... API-v1 family.
+    # Gate-specific API-v3 UUID family. The car keeps the a1... API-v1 family.
     - uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567890
       advertise: true
       characteristics:
@@ -342,7 +340,7 @@ esp32_ble_server:
             type: string
 
         # Current decoded gate state. Reads are connection-specific and return
-        # data only after that BLE session has completed API-v2 authentication.
+        # data only after that BLE session has completed API-v3 authentication.
         - id: gate_ble_device_state
           uuid: b1b2c3d4-e5f6-7890-abcd-ef123456789b
           read: true
@@ -350,9 +348,7 @@ esp32_ble_server:
             data: "ERR:AUTH_REQUIRED"
             type: string
 
-        # Android path: command byte followed by a 32-byte HMAC-SHA256.
-        # API v2 authenticates the protocol domain, device, action, and nonce:
-        # BLEKEY-V2 || 0x00 || gate-main || 0x00 || command || nonce
+        # Both transports use the same transaction and receipt cache.
         - id: gate_ble_command
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567892
           write: true
@@ -376,113 +372,11 @@ esp32_ble_server:
                     return;
                   }
 
-                  const auto rotate_challenge = [&]() {
-                    for (size_t offset = 0; offset < id(gate_ble_nonces)[slot].size(); offset += 4) {
-                      const uint32_t random = random_uint32();
-                      memcpy(id(gate_ble_nonces)[slot].data() + offset, &random, 4);
-                    }
-                  };
+                  id(gate_ble_split_pending)[slot] = false;
+                  if (x.size() != 33) { id(gate_ble_statuses)[slot] = "ERR:LENGTH"; return; }
+                  id(gate_transaction).execute(slot, x, false);
 
-                  if (x.size() != 33) {
-                    ESP_LOGW("gate_ble", "Android write rejected: expected 33 bytes, received %u",
-                             static_cast<unsigned>(x.size()));
-                    id(gate_ble_statuses)[slot] = "ERR:EMPTY";
-                    return;
-                  }
-
-                  const uint8_t command = x[0];
-                  if (command != 0x01 && command != 0x02) {
-                    ESP_LOGW("gate_ble", "Android write rejected: unknown command 0x%02X",
-                             static_cast<unsigned>(command));
-                    id(gate_ble_statuses)[slot] = "ERR:UNKNOWN_CMD";
-                    return;
-                  }
-
-                  const std::array<std::string, 5> psks{{
-                    R"gatekey(${gate_ble_key_1_psk})gatekey",
-                    R"gatekey(${gate_ble_key_2_psk})gatekey",
-                    R"gatekey(${gate_ble_key_3_psk})gatekey",
-                    R"gatekey(${gate_ble_key_4_psk})gatekey",
-                    R"gatekey(${gate_ble_key_5_psk})gatekey",
-                  }};
-                  const std::array<std::string, 5> key_names{{
-                    R"gatename(${gate_ble_key_1_name})gatename",
-                    R"gatename(${gate_ble_key_2_name})gatename",
-                    R"gatename(${gate_ble_key_3_name})gatename",
-                    R"gatename(${gate_ble_key_4_name})gatename",
-                    R"gatename(${gate_ble_key_5_name})gatename",
-                  }};
-                  const std::array<std::string, 5> event_ids{{
-                    R"gateevent(${gate_ble_key_1_event})gateevent",
-                    R"gateevent(${gate_ble_key_2_event})gateevent",
-                    R"gateevent(${gate_ble_key_3_event})gateevent",
-                    R"gateevent(${gate_ble_key_4_event})gateevent",
-                    R"gateevent(${gate_ble_key_5_event})gateevent",
-                  }};
-                  static const uint8_t domain[] = {'B','L','E','K','E','Y','-','V','2'};
-                  static const uint8_t binding[] = {'g','a','t','e','-','m','a','i','n'};
-                  const uint8_t separator = 0;
-                  int matched_key = -1;
-                  for (size_t key = 0; key < psks.size(); ++key) {
-                    if (psks[key].empty()) continue;
-                    hmac_sha256::HmacSHA256 hmac;
-                    hmac.init(psks[key]);
-                    hmac.add(domain, sizeof(domain));
-                    hmac.add(&separator, 1);
-                    hmac.add(binding, sizeof(binding));
-                    hmac.add(&separator, 1);
-                    hmac.add(&command, 1);
-                    hmac.add(id(gate_ble_nonces)[slot].data(), id(gate_ble_nonces)[slot].size());
-                    hmac.calculate();
-                    std::array<uint8_t, 32> expected{};
-                    hmac.get_bytes(expected.data());
-                    uint8_t difference = 0;
-                    for (size_t i = 0; i < expected.size(); ++i) {
-                      difference |= expected[i] ^ x[i + 1];
-                    }
-                    expected.fill(0);
-                    if (difference == 0 && matched_key < 0) matched_key = static_cast<int>(key);
-                  }
-                  rotate_challenge();
-
-                  if (matched_key < 0) {
-                    ESP_LOGW("gate_ble", "Android authentication failed for client %u",
-                             static_cast<unsigned>(id));
-                    id(gate_ble_statuses)[slot] = "ERR:AUTH";
-                    id(gate_ble_authenticated)[slot] = false;
-                    if (++id(gate_ble_auth_failures)[slot] >= 5) {
-                      id(gate_ble_closing)[slot] = true;
-                      esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(), id);
-                    }
-                  } else if (command == 0x01) {
-                    id(gate_ble_authenticated)[slot] = true;
-                    id(gate_ble_auth_failures)[slot] = 0;
-                    id(gate_ble_activity_ms)[slot] = millis();
-                    ESP_LOGI("gate_ble", "Android client %u authenticated as %s",
-                             static_cast<unsigned>(id), key_names[matched_key].c_str());
-                    id(gate_ble_statuses)[slot] = "OK:AUTH";
-                  } else {
-                    id(gate_ble_authenticated)[slot] = true;
-                    id(gate_ble_auth_failures)[slot] = 0;
-                    id(gate_ble_activity_ms)[slot] = millis();
-                    const uint32_t current_ms = millis();
-                    if (id(gate_ble_has_pressed) &&
-                        current_ms - id(gate_ble_last_press_ms) < 1000) {
-                      ESP_LOGW("gate_ble", "Android press rejected: one-second cooldown active");
-                      id(gate_ble_statuses)[slot] = "ERR:BUSY";
-                    } else {
-                      id(gate_ble_has_pressed) = true;
-                      id(gate_ble_last_press_ms) = current_ms;
-                      id(button_1).press();
-                      id(gate_ble_remote_event).trigger(event_ids[matched_key] + "_android_press");
-                      id(gate_ble_last_remote).publish_state(key_names[matched_key] + " (Android)");
-                      ESP_LOGW("gate_ble", "BLE EVENT: %s via Android client %u invoked gate relay button_1",
-                               key_names[matched_key].c_str(), static_cast<unsigned>(id));
-                      id(gate_ble_statuses)[slot] = "OK:PRESSED";
-                    }
-                  }
-
-        # Garmin path part 1: command byte plus the first 16 HMAC bytes.
+        # Low MTU transport, part 1 carries the op and request ID.
         - id: gate_ble_command_part1
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567895
           write: true
@@ -508,13 +402,13 @@ esp32_ble_server:
                     return;
                   }
                   id(gate_ble_split_command)[slot] = x[0];
-                  std::copy_n(x.begin() + 1, 16, id(gate_ble_split_hmac_part1)[slot].begin());
+                  std::copy_n(x.begin() + 1, 16, id(gate_ble_request_id)[slot].begin());
                   id(gate_ble_split_started_ms)[slot] = millis();
                   id(gate_ble_split_pending)[slot] = true;
                   ESP_LOGD("gate_ble", "Garmin part 1 accepted for command 0x%02X",
                            static_cast<unsigned>(id(gate_ble_split_command)[slot]));
 
-        # Garmin path part 2: remaining 16 HMAC bytes.
+        # Garmin path part 2: 16-byte tag.
         - id: gate_ble_command_part2
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567896
           write: true
@@ -553,114 +447,22 @@ esp32_ble_server:
 
                   const uint8_t command = id(gate_ble_split_command)[slot];
                   std::array<uint8_t, 32> received{};
-                  std::copy(id(gate_ble_split_hmac_part1)[slot].begin(),
-                            id(gate_ble_split_hmac_part1)[slot].end(), received.begin());
+                  std::copy(id(gate_ble_request_id)[slot].begin(),
+                            id(gate_ble_request_id)[slot].end(), received.begin());
                   std::copy(x.begin(), x.end(), received.begin() + 16);
                   id(gate_ble_split_pending)[slot] = false;
 
-                  if (command != 0x01 && command != 0x02) {
-                    ESP_LOGW("gate_ble", "Garmin write rejected: unknown command 0x%02X",
-                             static_cast<unsigned>(command));
-                    id(gate_ble_statuses)[slot] = "ERR:UNKNOWN_CMD";
-                    return;
-                  }
+                  std::vector<uint8_t> packet{command};
+                  packet.insert(packet.end(), received.begin(), received.end());
+                  id(gate_transaction).execute(slot, packet, true);
 
-                  const std::array<std::string, 5> psks{{
-                    R"gatekey(${gate_ble_key_1_psk})gatekey",
-                    R"gatekey(${gate_ble_key_2_psk})gatekey",
-                    R"gatekey(${gate_ble_key_3_psk})gatekey",
-                    R"gatekey(${gate_ble_key_4_psk})gatekey",
-                    R"gatekey(${gate_ble_key_5_psk})gatekey",
-                  }};
-                  const std::array<std::string, 5> key_names{{
-                    R"gatename(${gate_ble_key_1_name})gatename",
-                    R"gatename(${gate_ble_key_2_name})gatename",
-                    R"gatename(${gate_ble_key_3_name})gatename",
-                    R"gatename(${gate_ble_key_4_name})gatename",
-                    R"gatename(${gate_ble_key_5_name})gatename",
-                  }};
-                  const std::array<std::string, 5> event_ids{{
-                    R"gateevent(${gate_ble_key_1_event})gateevent",
-                    R"gateevent(${gate_ble_key_2_event})gateevent",
-                    R"gateevent(${gate_ble_key_3_event})gateevent",
-                    R"gateevent(${gate_ble_key_4_event})gateevent",
-                    R"gateevent(${gate_ble_key_5_event})gateevent",
-                  }};
-                  static const uint8_t domain[] = {'B','L','E','K','E','Y','-','V','2'};
-                  static const uint8_t binding[] = {'g','a','t','e','-','m','a','i','n'};
-                  const uint8_t separator = 0;
-                  int matched_key = -1;
-                  for (size_t key = 0; key < psks.size(); ++key) {
-                    if (psks[key].empty()) continue;
-                    hmac_sha256::HmacSHA256 hmac;
-                    hmac.init(psks[key]);
-                    hmac.add(domain, sizeof(domain));
-                    hmac.add(&separator, 1);
-                    hmac.add(binding, sizeof(binding));
-                    hmac.add(&separator, 1);
-                    hmac.add(&command, 1);
-                    hmac.add(id(gate_ble_nonces)[slot].data(), id(gate_ble_nonces)[slot].size());
-                    hmac.calculate();
-                    std::array<uint8_t, 32> expected{};
-                    hmac.get_bytes(expected.data());
-                    uint8_t difference = 0;
-                    for (size_t i = 0; i < expected.size(); ++i) {
-                      difference |= expected[i] ^ received[i];
-                    }
-                    expected.fill(0);
-                    if (difference == 0 && matched_key < 0) matched_key = static_cast<int>(key);
-                  }
-                  received.fill(0);
-
-                  for (size_t offset = 0; offset < id(gate_ble_nonces)[slot].size(); offset += 4) {
-                    const uint32_t random = random_uint32();
-                    memcpy(id(gate_ble_nonces)[slot].data() + offset, &random, 4);
-                  }
-
-                  if (matched_key < 0) {
-                    ESP_LOGW("gate_ble", "Garmin authentication failed for client %u",
-                             static_cast<unsigned>(id));
-                    id(gate_ble_statuses)[slot] = "ERR:AUTH";
-                    id(gate_ble_authenticated)[slot] = false;
-                    if (++id(gate_ble_auth_failures)[slot] >= 5) {
-                      id(gate_ble_closing)[slot] = true;
-                      esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(), id);
-                    }
-                  } else if (command == 0x01) {
-                    id(gate_ble_authenticated)[slot] = true;
-                    id(gate_ble_auth_failures)[slot] = 0;
-                    id(gate_ble_activity_ms)[slot] = millis();
-                    ESP_LOGI("gate_ble", "Garmin client %u authenticated as %s",
-                             static_cast<unsigned>(id), key_names[matched_key].c_str());
-                    id(gate_ble_statuses)[slot] = "OK:AUTH";
-                  } else {
-                    id(gate_ble_authenticated)[slot] = true;
-                    id(gate_ble_auth_failures)[slot] = 0;
-                    id(gate_ble_activity_ms)[slot] = millis();
-                    const uint32_t current_ms = millis();
-                    if (id(gate_ble_has_pressed) &&
-                        current_ms - id(gate_ble_last_press_ms) < 1000) {
-                      ESP_LOGW("gate_ble", "Garmin press rejected: one-second cooldown active");
-                      id(gate_ble_statuses)[slot] = "ERR:BUSY";
-                    } else {
-                      id(gate_ble_has_pressed) = true;
-                      id(gate_ble_last_press_ms) = current_ms;
-                      id(button_1).press();
-                      id(gate_ble_remote_event).trigger(event_ids[matched_key] + "_garmin_press");
-                      id(gate_ble_last_remote).publish_state(key_names[matched_key] + " (Garmin)");
-                      ESP_LOGW("gate_ble", "BLE EVENT: %s via Garmin client %u invoked gate relay button_1",
-                               key_names[matched_key].c_str(), static_cast<unsigned>(id));
-                      id(gate_ble_statuses)[slot] = "OK:PRESSED";
-                    }
-                  }
-
-        # Stable API-v2 identity/capabilities descriptor. "gate-main" is also
+        # Stable API-v3 identity/capabilities descriptor. "gate-main" is also
         # included in every authenticated transcript above.
         - id: gate_ble_identity
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567897
           read: true
           value:
-            data: "blekey|2|gate-main|gate|press,state,signal1,fw=2.8.12,build=${gate_ble_build}"
+            data: "blekey|3|gate-main|gate|press,key3,state,signal1,fw=3.0.0,build=${gate_ble_build}"
             type: string
 
         # Append diagnostics after existing characteristics so their handles
@@ -738,6 +540,79 @@ binary_sensor:
       - delayed_on_off: 20ms
 
 script:
+  # Synchronous. Never queue a command for a later connection.
+  - id: gate_transaction
+    mode: single
+    parameters:
+      slot: int
+      packet: uint8_t[]
+      split: bool
+    then:
+      - lambda: |-
+          static key_history_t history{};
+          if (packet.size() != 33 || slot < 0 || slot >= 5 || id(gate_ble_closing)[slot]) return;
+          const std::array<std::string, 5> psks{{
+            R"gatekey(${gate_ble_key_1_psk})gatekey",
+            R"gatekey(${gate_ble_key_2_psk})gatekey",
+            R"gatekey(${gate_ble_key_3_psk})gatekey",
+            R"gatekey(${gate_ble_key_4_psk})gatekey",
+            R"gatekey(${gate_ble_key_5_psk})gatekey",
+          }};
+          const std::array<std::string, 5> key_names{{
+            R"gatename(${gate_ble_key_1_name})gatename",
+            R"gatename(${gate_ble_key_2_name})gatename",
+            R"gatename(${gate_ble_key_3_name})gatename",
+            R"gatename(${gate_ble_key_4_name})gatename",
+            R"gatename(${gate_ble_key_5_name})gatename",
+          }};
+          const std::array<std::string, 5> event_ids{{
+            R"gateevent(${gate_ble_key_1_event})gateevent",
+            R"gateevent(${gate_ble_key_2_event})gateevent",
+            R"gateevent(${gate_ble_key_3_event})gateevent",
+            R"gateevent(${gate_ble_key_4_event})gateevent",
+            R"gateevent(${gate_ble_key_5_event})gateevent",
+          }};
+          auto &status = id(gate_ble_statuses)[slot];
+          const auto nonce = id(gate_ble_nonces)[slot];
+          esp_fill_random(id(gate_ble_nonces)[slot].data(), 16);
+          int matched = -1;
+          for (size_t i = 0; i < psks.size(); ++i) {
+            if (key_verify(gate_mac, psks[i].c_str(), "gate-main", packet.data(), nonce.data()) &&
+                matched < 0) matched = static_cast<int>(i);
+          }
+          if (matched < 0) {
+            status = "ERR:AUTH";
+            id(gate_ble_authenticated)[slot] = false;
+            if (++id(gate_ble_auth_failures)[slot] >= 5) {
+              id(gate_ble_closing)[slot] = true;
+              esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(), id(gate_ble_conn_ids)[slot]);
+            }
+            return;
+          }
+          id(gate_ble_authenticated)[slot] = true;
+          id(gate_ble_auth_failures)[slot] = 0;
+          id(gate_ble_activity_ms)[slot] = millis();
+          bool invoked = false;
+          const auto press = [](void *context) -> bool {
+            const uint32_t now = millis();
+            if (id(gate_ble_has_pressed) && now - id(gate_ble_last_press_ms) < 1000) return false;
+            id(gate_ble_has_pressed) = true;
+            id(gate_ble_last_press_ms) = now;
+            id(button_1).press();
+            *static_cast<bool *>(context) = true;
+            return true;
+          };
+          const uint8_t result = key_execute(&history, esp_timer_get_time() / 1000, matched,
+                                             packet.data(), press, &invoked);
+          if (invoked) {
+            id(gate_ble_remote_event).trigger(event_ids[matched] + (split ? "_garmin_press" : "_android_press"));
+            id(gate_ble_last_remote).publish_state(key_names[matched] + (split ? " (Garmin)" : " (Android)"));
+          }
+          uint8_t reply[19];
+          if (key_reply(gate_mac, psks[matched].c_str(), "gate-main", packet.data(), nonce.data(), result, reply))
+            status.assign(reinterpret_cast<const char *>(reply), sizeof(reply));
+          else status = "ERR:CRYPTO";
+
   - id: gate_publish_closed
     mode: restart
     then:

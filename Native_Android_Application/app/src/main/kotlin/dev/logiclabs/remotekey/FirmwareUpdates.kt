@@ -36,7 +36,7 @@ internal class FirmwareUpdates(private val fetch: (String, Int) -> ByteArray = :
     companion object {
         const val REPO = "https://github.com/JshStadler/esp32-secure-ble-key"
         const val FEED = "https://api.github.com/repos/JshStadler/esp32-secure-ble-key/releases?per_page=100"
-        const val GATE_SOURCE = "$REPO/blob/main/ESPHome_Gate_Firmware/centurion-d5-evo-ble-v2.yaml"
+        const val GATE_SOURCE = "$REPO/tree/main/ESPHome_Gate_Firmware"
         fun parse(json: String, type: BleDeviceType): FirmwareRelease? {
             val releases = JSONArray(json)
             require(releases.length() <= 100)
@@ -48,6 +48,7 @@ internal class FirmwareUpdates(private val fetch: (String, Int) -> ByteArray = :
                 val prefix = if (tag.startsWith("firmware-v")) "firmware-v"
                     else if (!car && tag.startsWith("gate-v")) "gate-v" else return@runCatching null
                 val version = FirmwareVersion.parse(tag.removePrefix(prefix)) ?: return@runCatching null
+                if (version.major != 3) return@runCatching null
                 val name = if (car) "BLE-Car-Key-v$version-signed-ota.bin" else "Centurion-D5-Evo-v$version.yaml"
                 val assets = release.getJSONArray("assets")
                 require(assets.length() <= 100)

@@ -12,8 +12,8 @@ android {
         applicationId = "dev.logiclabs.remotekey"
         minSdk = 24
         targetSdk = 36
-        versionCode = 50
-        versionName = "2.8.24"
+        versionCode = 51
+        versionName = "3.0.0"
         manifestPlaceholders["appLabel"] = "Remote Key"
     }
 

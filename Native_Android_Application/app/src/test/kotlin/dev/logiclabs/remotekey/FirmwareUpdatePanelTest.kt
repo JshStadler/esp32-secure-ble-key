@@ -31,14 +31,14 @@ class FirmwareUpdatePanelTest {
     private val image = ByteArray(80).apply { this[0] = 0xe9.toByte(); this[12] = 5 }
     private fun feed(): ByteArray {
         val hash = MessageDigest.getInstance("SHA-256").digest(image).joinToString("") { "%02x".format(it) }
-        return """[{"tag_name":"firmware-v2.8.11","draft":false,"prerelease":true,"assets":[{"name":"BLE-Car-Key-v2.8.11-signed-ota.bin","size":80,"digest":"sha256:$hash","browser_download_url":"${FirmwareUpdates.REPO}/releases/download/firmware-v2.8.11/BLE-Car-Key-v2.8.11-signed-ota.bin"}]}]""".toByteArray()
+        return """[{"tag_name":"firmware-v3.0.11","draft":false,"prerelease":true,"assets":[{"name":"BLE-Car-Key-v3.0.11-signed-ota.bin","size":80,"digest":"sha256:$hash","browser_download_url":"${FirmwareUpdates.REPO}/releases/download/firmware-v3.0.11/BLE-Car-Key-v3.0.11-signed-ota.bin"}]}]""".toByteArray()
     }
     @Test fun checkingAndDownloadingNeverStartOtaWithoutTheInstallConfirmation() {
         Robolectric.buildActivity(FragmentActivity::class.java).setup().use { controller ->
             val activity = controller.get().apply { setTheme(R.style.Theme_CarKey) }
             var fetches = 0; var installs = 0
             val repository = FirmwareUpdates { url, _ -> fetches++; if (url == FirmwareUpdates.FEED) feed() else image }
-            val panel = FirmwareUpdatePanel(activity, BleDeviceProfiles.CAR, { DeviceHealth.signalOnly().copy(firmware = "2.8.4") },
+            val panel = FirmwareUpdatePanel(activity, BleDeviceProfiles.CAR, { DeviceHealth.signalOnly().copy(firmware = "3.0.4") },
                 { assertArrayEquals(image, it); installs++ }, repository, InlineWorker())
             panel.start(); shadowOf(Looper.getMainLooper()).idle()
             assertEquals(1, fetches); assertEquals(0, installs)

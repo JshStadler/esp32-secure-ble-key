@@ -1,6 +1,6 @@
 # Remote Key — native Android app
 
-This is the supported native Kotlin/Android Remote Key application. It controls
+Use this native Kotlin/Android app with [version 3 firmware](../UPGRADE_V3.md). It controls
 the separately identified Car and Gate devices without a Flutter runtime.
 
 The release application ID and Kotlin namespace are `dev.logiclabs.remotekey`.
@@ -41,7 +41,7 @@ about local storage, optional locations, exports, and deletion.
 - Opt-in car-radio disconnect preparation on Android 13+: connect to a selected standalone ESP without queuing or sending a press
 - Independent encrypted PSK and address settings for each device
 - Authenticated live Open/Closed/Opening/Closing gate state while connected
-- API-v2 HMAC-SHA256 authentication for both Car and Gate
+- API-v3 HMAC-SHA256 authentication for both Car and Gate
 - Authenticated, progress-reporting BLE OTA for signed standalone ESP firmware
 - AES-256 Android Keystore-backed secure storage
 - Optional biometric or device-credential app gate
@@ -50,14 +50,14 @@ about local storage, optional locations, exports, and deletion.
 - Seven-day operation history and per-device optional latest-30 location pins
 - System-following light/dark UI, manual theme and six accent choices, with Android adaptive launcher/splash assets
 
-The car uses the `a1b2c3d4-...` API-v2 UUID family and `car-main` security
-binding. The gate uses the distinct `b1b2c3d4-...` API-v2 family and
+The car uses the `a1b2c3d4-...` API-v3 UUID family and `car-main` security
+binding. The gate uses the distinct `b1b2c3d4-...` API-v3 family and
 `gate-main`, preventing discovery from selecting the wrong ESP while all
 devices are in range.
 Fresh installations start with no device cards. After app authentication, select
 one or both firmware types, or choose **Set up later**. Selected cards use neutral
 type labels; open their settings to set a name and the installed device's PSK.
-An empty dashboard provides an **Add device** action. Existing saved device lists
+The dashboard offers **Add device**. **Set up** enters the installed key without authorizing a press. Existing saved device lists
 and legacy credentials are retained on upgrade, and removing all cards does not
 restart onboarding.
 
@@ -173,13 +173,13 @@ existing authenticated BLE updater after confirmation. The ESP still verifies
 the firmware signature. A known same/newer installed version is not offered as
 an upgrade; the local .bin file picker remains available.
 
-ESPHome devices show the latest published config and link to its versioned source;
-they are installed through ESPHome, not this app. Gate firmware 2.8.12 adds the
-running version/build to the existing BLE identity descriptor. Earlier gate
-firmware shows the latest available config without claiming its installed version
-is known. Published firmware-vX.Y.Z releases may include both device families;
-gate-vX.Y.Z releases contain only the ESPHome config. Pre-releases are labelled beta.
-Only the matching named asset for each family is selected.
+The updater only lists 3.x releases. ESPHome requires the complete configuration
+folder including the local component and headers. Use ESPHome to install it.
+
+The dashboard tracks app and widget presses through the same device slot.
+**Cancel** is available until dispatch. **Checking result** sends only a query
+with the existing ID after a disconnect. **Press accepted** confirms the ESP
+accepted the request. Check the physical device if the outcome is unknown.
 
 A button tapped while connecting stays pending after **Home** or **Recent apps**
 is pressed. The background service retains the connection attempt and sends the

@@ -5,11 +5,11 @@ import java.util.UUID
 /** Each device owns one explicit tap; completing one never authorizes or clears another. */
 internal class DevicePressRequests {
     class Request(private val startedAt: Long, val connectionTimeoutMs: Long = PendingButtonPress.CONNECTION_TIMEOUT_MS) {
+        val deadline = startedAt + connectionTimeoutMs
         val session = UUID.randomUUID().toString()
         private val authorization = PendingButtonPress(startedAt, connectionTimeoutMs)
         private var sentAt = 0L
-        fun resultDelay(now: Long) = (maxOf(startedAt + PendingButtonPress.RESULT_TIMEOUT_MS,
-            sentAt + PendingButtonPress.RESULT_TIMEOUT_MS - PendingButtonPress.CONNECTION_TIMEOUT_MS) - now).coerceAtLeast(1)
+        fun resultDelay(now: Long) = (sentAt + PendingButtonPress.RESULT_TIMEOUT_MS - now).coerceAtLeast(1)
         var dispatched = false
             private set
         fun claim(now: Long): Boolean {

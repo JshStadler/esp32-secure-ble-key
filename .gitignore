@@ -25,3 +25,4 @@ ESP32-C3_Firmware/sdkconfig.*
 deployment/
 **/release-builds/
 Native_Android_Application/signing/
+/tools/__pycache__/

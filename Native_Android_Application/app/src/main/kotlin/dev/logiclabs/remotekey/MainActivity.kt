@@ -24,6 +24,7 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -57,7 +58,7 @@ import androidx.core.view.WindowInsetsCompat
 import java.util.UUID
 
 class MainActivity : ThemedActivity() {
-    private val colors get() = AppAppearance.colors(this)
+    private val colors by lazy { AppAppearance.colors(this) }
     private data class DeviceRuntime(
         var psk: String = "",
         var cachedAddress: String? = null,
@@ -69,7 +70,7 @@ class MainActivity : ThemedActivity() {
         var ready: Boolean = false,
         var hasConnected: Boolean = false,
         var deviceState: String? = null,
-        var uncertainOutcome: String? = null,
+        var recoveryRequired: Boolean = false,
     )
 
     private data class DeviceViews(
@@ -115,7 +116,9 @@ class MainActivity : ThemedActivity() {
     }
     private var maintenanceDeviceId: String? = null
     private val presses = DevicePressRequests()
-    private val pressFeedback = mutableMapOf<String, Any>()
+    private val otaFeedback = mutableMapOf<String, Any>()
+    private var deviceSummary: TextView? = null
+    private val dashboardTick = Runnable { if (appForeground) updateAllDeviceViews() }
     private val hasPendingOperations get() = maintenanceDeviceId != null || presses.busy || SharedPressQueue.busy
     private val sharedPressObserver: () -> Unit = {
         // Widget and dashboard actions use one device slot. Yield an idle app
@@ -153,6 +156,13 @@ class MainActivity : ThemedActivity() {
         callback?.invoke(it.resultCode == RESULT_OK)
     }
     private lateinit var authOverlay: LinearLayout
+    private lateinit var dashboardPage: ScrollView
+    private lateinit var lockPage: ScrollView
+    private fun showLock(locked: Boolean) {
+        dashboardPage.visibility = if (locked) View.GONE else View.VISIBLE
+        lockPage.visibility = if (locked) View.VISIBLE else View.GONE
+        authOverlay.visibility = lockPage.visibility
+    }
 
     private val vibrator: Vibrator by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -246,17 +256,18 @@ class MainActivity : ThemedActivity() {
         if (requireAuthentication) {
             authenticate("Authenticate to access Remote Key") { ok ->
                 authenticated = ok
-                authOverlay.visibility = if (ok) View.GONE else View.VISIBLE
+                showLock(!ok)
                 if (ok) onAppAuthenticated()
             }
         } else {
             authenticated = true
-            authOverlay.visibility = View.GONE
+            showLock(false)
             onAppAuthenticated()
         }
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(dashboardTick)
         SharedPressQueue.unobserve(sharedPressObserver)
         BackgroundDeviceConnections.unobserve(backgroundConnectionObserver)
         firmwarePanels.forEach { it.close() }; firmwarePanels.clear()
@@ -268,7 +279,7 @@ class MainActivity : ThemedActivity() {
         operationGeneration++
         presses.deviceIds.forEach { id -> presses[id]?.let {
             PressWidgetProvider.publish(this, id, if (it.dispatched) "Unable to confirm — check the device" else "Canceled before sending")
-            SharedPressQueue.finish(id, it.session)
+            SharedPressQueue.finish(id, it.session, if (it.dispatched) "Unable to confirm — check the device" else "Canceled before sending", SystemClock.elapsedRealtime())
         } }
         presses.clear()
         maintenanceDeviceId = null
@@ -321,6 +332,7 @@ class MainActivity : ThemedActivity() {
 
     override fun onStop() {
         appForeground = false
+        mainHandler.removeCallbacks(dashboardTick)
         // Home/Recents hides the UI without revoking an explicit tap. onPause
         // already started the short foreground-service lease for this operation.
         radioDialog?.dismiss()
@@ -344,7 +356,8 @@ class MainActivity : ThemedActivity() {
 
         profiles.forEach { profile ->
             val runtime = DeviceRuntime(
-                psk = store.get(profile.pskStoreKey) ?: legacyPsk,
+                psk = store.get(profile.pskStoreKey) ?: if (profile.id == "car") legacyPsk else "",
+                recoveryRequired = store.get(pskJournalKey(profile)) != null,
                 cachedAddress = store.get(profile.addressStoreKey)
                     ?: if (profile.id == "car") legacyAddress else profile.defaultAddress,
                 preferCached = store.get(profile.preferCachedStoreKey)?.toBooleanStrictOrNull()
@@ -355,10 +368,9 @@ class MainActivity : ThemedActivity() {
             )
             if (runtime.psk.isEmpty()) runtime.message = "PSK required"
             runtimes[profile.id] = runtime
-            if (runtime.psk.isNotEmpty()) store.put(profile.pskStoreKey, runtime.psk)
-            runtime.cachedAddress?.let { store.put(profile.addressStoreKey, it) }
-            store.put(profile.preferCachedStoreKey, runtime.preferCached.toString())
-            store.put(profile.recordLocationStoreKey, runtime.recordLocation.toString())
+            // Migrate the original car once. Never copy its credential to another profile.
+            if (profile.id == "car" && legacyPsk.isNotEmpty() && store.get(profile.pskStoreKey) == null)
+                store.putDurable(profile.pskStoreKey, legacyPsk)
         }
     }
 
@@ -376,7 +388,7 @@ class MainActivity : ThemedActivity() {
         val scroll = ScrollView(this).apply { isFillViewport = true }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), 0, dp(20), dp(24))
+            setPadding(dp(20), dp(8), dp(20), dp(24))
         }
         scroll.addView(page, FrameLayout.LayoutParams(-1, -2))
         root.addView(scroll, FrameLayout.LayoutParams(-1, -1))
@@ -386,7 +398,7 @@ class MainActivity : ThemedActivity() {
             setPadding(0, dp(4), 0, dp(4))
         }
         bar.minimumHeight = dp(72)
-        bar.addView(text("Remote Key", 23f, true), LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(text("Remote Key", 27f, true), LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(
             iconButton(R.drawable.ic_logs, "Logs") { startActivity(Intent(this, LogActivity::class.java)) },
             LinearLayout.LayoutParams(dp(48), dp(48)),
@@ -409,26 +421,50 @@ class MainActivity : ThemedActivity() {
         page.addView(bluetoothBanner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         updateBluetoothBanner()
 
-        page.addView(sectionLabel("Devices").apply { setPadding(0, dp(8), 0, dp(8)) })
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        deviceSummary = text("", 15f, true).also {
+            it.setTextColor(colors.secondary)
+            heading.addView(it, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        if (profiles.isNotEmpty()) {
+            heading.addView(Button(this).apply {
+                text = getString(R.string.dashboard_add_device)
+                isAllCaps = false
+                textSize = 14f
+                setTextColor(colors.accent)
+                this.background = selectableBorderlessBackground()
+                minimumHeight = dp(48)
+                setOnClickListener { showAddDevice() }
+            })
+            page.addView(heading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
         profiles.forEach { profile ->
             page.addView(buildDeviceCard(profile, surface), LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(16)
             })
         }
         if (profiles.isEmpty()) {
-            page.addView(text("Add the devices you want to control.", 14f, false).apply {
-                setTextColor(colors.secondary)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(24), dp(12), dp(32))
+            page.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(24), dp(32), dp(24), dp(24))
+                this.background = rounded(surface, 24f)
+                addView(ImageView(context).apply {
+                    setImageResource(R.drawable.ic_key)
+                    imageTintList = ColorStateList.valueOf(colors.accent)
+                }, LinearLayout.LayoutParams(dp(56), dp(56)))
+                addView(text("Set up your first remote", 21f, true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(12), 0, dp(8))
+                })
+                addView(text("Choose a car or gate, then enter the key installed on your device.", 15f, false).apply {
+                    setTextColor(colors.secondary)
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, dp(24))
+                })
+                addView(primaryButton("Add device") { showAddDevice() }, LinearLayout.LayoutParams(-1, -2))
             })
-            page.addView(primaryButton("Add device") { showAddDevice() }, LinearLayout.LayoutParams(-1, -2))
         }
-
-        page.addView(text("Nearby devices stay connected while app is open", 13f, false).apply {
-            setTextColor(colors.muted)
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), 0)
-        })
 
         authOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -444,7 +480,7 @@ class MainActivity : ThemedActivity() {
                 authenticate("Authenticate to access Remote Key") { ok ->
                     authenticated = ok
                     if (ok) {
-                        authOverlay.visibility = View.GONE
+                        showLock(false)
                         onAppAuthenticated()
                     }
                 }
@@ -452,7 +488,16 @@ class MainActivity : ThemedActivity() {
             addView(primaryButton("Privacy policy") { showPrivacyPolicy() },
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         }
-        root.addView(authOverlay, FrameLayout.LayoutParams(-1, -1))
+        authOverlay.isClickable = true
+        val lockScreen = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(background)
+            addView(authOverlay)
+        }
+        root.addView(lockScreen, FrameLayout.LayoutParams(-1, -1))
+        dashboardPage = scroll
+        lockPage = lockScreen
+        showLock(!authenticated)
         updateAllDeviceViews()
         return root
     }
@@ -462,32 +507,38 @@ class MainActivity : ThemedActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val statusIcon = ImageButton(this).apply {
-            setImageResource(if (profile.type == BleDeviceType.ESPHOME_ACCESS) R.drawable.ic_gate else R.drawable.ic_car)
-            contentDescription = "${profile.displayName} settings"
-            imageTintList = ColorStateList.valueOf(colors.muted)
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            background = selectableBorderlessBackground()
-            setOnClickListener { showDeviceSettingsAuthenticated(profile) }
+        val statusIcon = ImageView(this).apply {
+            setImageResource(if (profile.supportsLiveState) R.drawable.ic_gate else R.drawable.ic_car)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = rounded(androidx.core.graphics.ColorUtils.blendARGB(surface, colors.accent, 0.12f), 16f)
         }
         details.addView(statusIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
-
         val labels = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(4), 0)
         }
-        labels.addView(text(profile.displayName, 17f, true))
-        val status = text("Idle", 13f, false).apply {
+        labels.addView(text(profile.displayName, 19f, true))
+        val status = text("Idle", 14f, false).apply {
             setTextColor(colors.secondary)
+            setPadding(0, dp(3), 0, 0)
         }
         labels.addView(status)
         details.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        details.addView(iconButton(R.drawable.ic_settings, "${profile.displayName} settings") {
+            showDeviceSettingsAuthenticated(profile)
+        }.apply { imageTintList = ColorStateList.valueOf(colors.secondary) },
+            LinearLayout.LayoutParams(dp(48), dp(48)))
 
-        val shortAction = profile.actionLabel.substringBefore(' ')
-        val action = primaryButton(shortAction) { requestPress(profile) }
-        val card = DeviceCardLayout(this, details, action, status).apply {
-            background = rounded(surface, 18f)
-            elevation = dp(2).toFloat()
+        val action = primaryButton("Press") { requestPress(profile) }.apply {
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+            val fill = rounded(colors.accent, 16f)
+            background = android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(colors.onAccent, 56)), fill, null)
+        }
+        val card = DeviceCardLayout(this, details, action, status, hasSettings = true).apply {
+            background = rounded(surface, 24f)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
         }
         deviceViews[profile.id] = DeviceViews(statusIcon, status, action)
         return card
@@ -536,7 +587,6 @@ class MainActivity : ThemedActivity() {
         profiles.addAll(selectedProfiles)
         loadDeviceSettings()
         rebuildUi()
-        if (profiles.isNotEmpty()) toast("Open a device's settings to name it and enter its PSK")
         if (profiles.isNotEmpty()) requestPermissionsAndStart() else refreshBluetoothState()
     }
 
@@ -611,7 +661,12 @@ class MainActivity : ThemedActivity() {
             finishOperation(profile, false, "Canceled before sending"); return
         }
         if (!authenticated) {
-            authOverlay.visibility = View.VISIBLE
+            showLock(true)
+            return
+        }
+        val runtime = runtimes.getValue(profile.id)
+        if (runtime.psk.isEmpty() && !runtime.recoveryRequired) {
+            if (!hasPendingOperations) showDevicePskDialog(profile)
             return
         }
         if (!hasPermissions()) {
@@ -619,12 +674,8 @@ class MainActivity : ThemedActivity() {
             return
         }
         if (!requireBluetoothAvailable()) return
-        val runtime = runtimes.getValue(profile.id)
         if (store.get(pskJournalKey(profile)) != null) {
-            toast("Recover the interrupted PSK change in Device Settings first"); return
-        }
-        if (runtime.psk.isEmpty()) {
-            showDevicePskDialog(profile) { requestPress(profile) }
+            if (!hasPendingOperations) recoverPskChange(profile)
             return
         }
         if (maintenanceDeviceId != null) {
@@ -632,19 +683,18 @@ class MainActivity : ThemedActivity() {
             return
         }
 
+        otaFeedback.remove(profile.id)
         // An explicit authenticated tap can reuse the prepared connection and its queue.
         if (WidgetPressService.requestDashboardPress(profile.id, authenticated)) return
 
         val timeout = PressConnectionTimeout.milliseconds(store.get(PressConnectionTimeout.STORE_KEY))
         val request = presses.begin(profile.id, android.os.SystemClock.elapsedRealtime(), timeout) ?: return
-        if (!SharedPressQueue.begin(profile.id, request.session, SharedPressQueue.Source.APP) {
+        if (!SharedPressQueue.begin(profile.id, request.session, SharedPressQueue.Source.APP, request.deadline) {
             if (presses[profile.id] === request) finishOperation(profile, false, "Canceled before sending")
         }) { presses.finish(profile.id); return }
         EventLog.add(this, EventLog.Kind.DIAGNOSTIC, "Dashboard press queued; connection deadline ${timeout / 1_000}s",
             deviceId = profile.id, deviceName = profile.displayName)
         PressWidgetProvider.publish(this, profile.id, "Connecting…", true, request.session)
-        pressFeedback.remove(profile.id)
-        runtime.uncertainOutcome = null
         updateAllDeviceViews()
 
         if (runtime.ready) dispatchPress(profile)
@@ -691,6 +741,10 @@ class MainActivity : ThemedActivity() {
             if (state != BleCarKeyClient.State.CONNECTED) runtime.ready = false
             firmwarePanels.forEach { it.refreshInstalled() }
             updateDeviceView(profile.id)
+            if (state == BleCarKeyClient.State.DISCONNECTED && message == BleCarKeyClient.UPDATE_REQUIRED &&
+                presses[profile.id]?.dispatched == false) {
+                finishOperation(profile, false, "Not sent — $message")
+            }
             if (message.contains("scan fallback")) {
                 mainHandler.post { clients[profile.id]?.scanFallback() }
             }
@@ -748,6 +802,13 @@ class MainActivity : ThemedActivity() {
             updateDeviceView(profile.id)
         }
 
+        override fun onCheckingReceipt() = runOnUiThread {
+            if (!current()) return@runOnUiThread
+            val request = presses[profile.id] ?: return@runOnUiThread
+            SharedPressQueue.checking(profile.id, request.session)
+            PressWidgetProvider.publish(this@MainActivity, profile.id, "Checking result…", true)
+        }
+
         override fun onCommandResult(success: Boolean, message: String) = runOnUiThread {
             if (!current()) return@runOnUiThread
             finishOperation(profile, success, message)
@@ -775,13 +836,9 @@ class MainActivity : ThemedActivity() {
         val completed = presses.finish(profile.id) ?: return
         // Discard the old connection's callbacks after an uncertain result before
         // accepting another tap on this device. Other devices keep their clients.
-        if (!success && completed.dispatched) stopClient(profile.id)
-        val feedback = Any().also { pressFeedback[profile.id] = it }
-        val runtime = runtimes.getValue(profile.id)
-        runtime.message = message
-        runtime.uncertainOutcome = if (message.startsWith("Unable to confirm")) message else null
+        if (!success && completed.dispatched && !message.startsWith("Not sent")) stopClient(profile.id)
         PressWidgetProvider.publish(this, profile.id, if (success) "Pressed" else message)
-        SharedPressQueue.finish(profile.id, completed.session)
+        SharedPressQueue.finish(profile.id, completed.session, message, SystemClock.elapsedRealtime())
         updateAllDeviceViews()
 
         EventLog.add(
@@ -791,20 +848,13 @@ class MainActivity : ThemedActivity() {
             deviceId = profile.id,
             deviceName = profile.displayName,
         )
-        if (success && message == "Pressed") {
+        if (success) {
             EventLog.addSessionPress(this, "${profile.displayName} remote button pressed", completed.session, profile.id, profile.displayName)
             captureOperationLocation(profile, completed.session)
             vibrateSuccess()
         } else if (!success) {
             vibrateFailure()
         }
-
-        mainHandler.postDelayed({
-            if (pressFeedback[profile.id] === feedback && presses[profile.id] == null && maintenanceDeviceId != profile.id && runtime.ready) {
-                runtime.message = "Ready"
-                updateDeviceView(profile.id)
-            }
-        }, 1_500)
     }
 
     private fun requestCarPskUpdate(profile: BleDeviceProfile, newPsk: String, onSaved: () -> Unit) {
@@ -823,7 +873,7 @@ class MainActivity : ThemedActivity() {
             toast("Recover the previous PSK change first"); return
         }
         if (clients[profile.id]?.supportsSafePskUpdate != true) {
-            toast("Connect to Car firmware v2.8.0 or later before changing its PSK"); return
+            toast("Connect to Car firmware 3.0 or later before changing its PSK"); return
         }
         try {
             store.putDurable(pskJournalKey(profile), org.json.JSONObject()
@@ -878,6 +928,7 @@ class MainActivity : ThemedActivity() {
             } catch (_: Exception) { saved = false }
         }
         val runtime = runtimes.getValue(profile.id)
+        runtime.recoveryRequired = !saved
         runtime.message = if (saved) message else "PSK recovery required — both keys retained in Device Settings"
         updateDeviceView(profile.id)
         updateAllDeviceViews()
@@ -963,12 +1014,12 @@ class MainActivity : ThemedActivity() {
         EventLog.add(this, EventLog.Kind.DIAGNOSTIC, "ESP firmware update ${if (success) "completed" else "failed"}: $message", deviceId = profile.id, deviceName = profile.displayName)
         if (success) vibrateSuccess() else vibrateFailure()
         val completedGeneration = operationGeneration
-        val completedFeedback = Any().also { pressFeedback[profile.id] = it }
+        val completedFeedback = Any().also { otaFeedback[profile.id] = it }
         mainHandler.postDelayed({
-            if (completedGeneration != operationGeneration || pressFeedback[profile.id] !== completedFeedback) return@postDelayed
+            if (completedGeneration != operationGeneration || otaFeedback[profile.id] !== completedFeedback) return@postDelayed
             stopClient(profile.id)
             if (appForeground) mainHandler.postDelayed({
-                if (completedGeneration == operationGeneration && pressFeedback[profile.id] === completedFeedback) ensureClient(profile)
+                if (completedGeneration == operationGeneration && otaFeedback[profile.id] === completedFeedback) ensureClient(profile)
             }, 2_000L)
         }, if (success) 300L else 1_500L)
     }
@@ -978,7 +1029,7 @@ class MainActivity : ThemedActivity() {
             BluetoothAvailability.read(this, bluetoothManager) != BluetoothAvailability.AVAILABLE) return
         profiles.forEach { profile ->
             val runtime = runtimes.getValue(profile.id)
-            if (runtime.autoConnect && runtime.psk.isNotEmpty()) ensureClient(profile)
+            if (runtime.autoConnect && runtime.psk.isNotEmpty() && runtime.message != BleCarKeyClient.UPDATE_REQUIRED) ensureClient(profile)
         }
     }
 
@@ -1049,47 +1100,55 @@ class MainActivity : ThemedActivity() {
         clients.keys.toList().forEach(::stopClient)
     }
 
-    private fun updateAllDeviceViews() = profiles.forEach { updateDeviceView(it.id) }
+    private fun updateAllDeviceViews() {
+        profiles.forEach { updateDeviceView(it.id) }
+        mainHandler.removeCallbacks(dashboardTick)
+        if (!appForeground) return
+        val now = SystemClock.elapsedRealtime()
+        // One foreground timer, independent of the BLE operation deadlines.
+        if (profiles.any {
+                val outcome = SharedPressQueue.outcome(it.id, now)
+                SharedPressQueue[it.id]?.dispatched == false ||
+                    (outcome != null && !outcome.startsWith("Unable to confirm"))
+            }) mainHandler.postDelayed(dashboardTick, 1_000)
+    }
 
     private fun updateDeviceView(deviceId: String) {
         val runtime = runtimes[deviceId] ?: return
         val views = deviceViews[deviceId] ?: return
         val background = BackgroundDeviceConnections[deviceId]
-        val connected = runtime.state == BleCarKeyClient.State.CONNECTED || background?.connected == true
-        val pendingTap = presses[deviceId]?.dispatched == false
-        val shared = SharedPressQueue[deviceId]
-        views.statusText.text = when {
-            shared?.source == SharedPressQueue.Source.WIDGET ->
-                if (shared.dispatched) "Sending widget press…" else "Widget press queued • connecting…"
-            shared != null && presses[deviceId] == null ->
-                if (shared.dispatched) "Sending press…" else "Press queued • connecting…"
-            bluetoothAvailability != BluetoothAvailability.AVAILABLE ->
-                listOfNotNull(bluetoothAvailability.message, runtime.uncertainOutcome).joinToString("\n")
-            runtime.uncertainOutcome != null -> runtime.uncertainOutcome
-            pendingTap -> "Connecting (up to ${DurationInput.label(presses[deviceId]!!.connectionTimeoutMs / 1_000)})…"
-            background != null -> background.message
-            connected && (maintenanceDeviceId == deviceId || presses[deviceId] != null) -> runtime.message
-            connected && runtime.deviceState != null -> "${runtime.deviceState} • Connected"
-            runtime.deviceState != null -> "${runtime.message}\nLast state: ${runtime.deviceState}"
-            else -> runtime.message
-        }
-        views.statusIcon.imageTintList = ColorStateList.valueOf(
-            when {
-                bluetoothAvailability != BluetoothAvailability.AVAILABLE -> colors.warning
-                connected -> colors.success
-                background != null -> colors.warning
-                runtime.state == BleCarKeyClient.State.SCANNING || runtime.state == BleCarKeyClient.State.CONNECTING ||
-                    runtime.state == BleCarKeyClient.State.RETRYING -> colors.warning
-                runtime.message == "Command completed" -> colors.success
-                runtime.message.contains("failed", true) || runtime.message.contains("timed out", true) -> colors.error
-                else -> colors.muted
-            },
+        val now = SystemClock.elapsedRealtime()
+        val pending = SharedPressQueue[deviceId]
+        val card = RemoteCardState.describe(
+            available = bluetoothAvailability == BluetoothAvailability.AVAILABLE,
+            configured = runtime.psk.isNotEmpty(), recover = runtime.recoveryRequired,
+            state = runtime.state, ready = runtime.ready, message = runtime.message,
+            gate = runtime.deviceState, automatic = runtime.autoConnect, background = background,
+            pending = pending, feedback = SharedPressQueue.outcome(deviceId, now), now = now,
+            maintenance = maintenanceDeviceId != null, updating = maintenanceDeviceId == deviceId,
         )
-        val busy = maintenanceDeviceId != null || presses[deviceId] != null || shared != null
-        val cancellable = shared?.dispatched == false || presses[deviceId]?.dispatched == false
-        views.actionButton.text = if (cancellable) "Cancel" else "Press"
-        views.actionButton.isEnabled = bluetoothAvailability == BluetoothAvailability.AVAILABLE && (!busy || cancellable)
-        views.actionButton.alpha = if (views.actionButton.isEnabled) 1f else 0.5f
+        val tone = when (card.tone) {
+            RemoteCardState.Tone.IDLE -> colors.secondary
+            RemoteCardState.Tone.READY -> colors.success
+            RemoteCardState.Tone.WAITING -> colors.warning
+            RemoteCardState.Tone.ERROR -> colors.error
+        }
+        if (views.statusText.text != card.status) views.statusText.text = card.status
+        views.statusText.setTextColor(tone)
+        views.statusIcon.imageTintList = ColorStateList.valueOf(tone)
+        views.actionButton.apply {
+            if (text != card.action) text = card.action
+            contentDescription = getString(
+                R.string.dashboard_action, card.action,
+                profiles.firstOrNull { it.id == deviceId }?.displayName.orEmpty()
+            )
+            isEnabled = card.enabled
+            alpha = if (isEnabled) 1f else 0.5f
+        }
+        val count = profiles.count {
+            runtimes[it.id]?.ready == true || BackgroundDeviceConnections[it.id]?.ready == true
+        }
+        deviceSummary?.text = getString(R.string.dashboard_ready, count, profiles.size)
     }
 
     private fun showDeviceSettingsAuthenticated(profile: BleDeviceProfile) {
@@ -1461,7 +1520,7 @@ class MainActivity : ThemedActivity() {
                             newName.isEmpty() -> name.error = "Name is required"
                             newAddress == null && profiles.any { it.id != profile.id && it.type == profile.type } -> configuredAddress.error = "Address is required while another device uses this firmware type"
                             newAddress != null && !newAddress.matches(Regex("[0-9A-F]{2}(:[0-9A-F]{2}){5}")) -> configuredAddress.error = "Use AA:BB:CC:DD:EE:FF"
-                            newAddress != null && profiles.any { it.id != profile.id && it.defaultAddress == newAddress } -> configuredAddress.error = "That address is already configured"
+                            newAddress != null && profiles.any { it.id != profile.id && (it.defaultAddress ?: runtimes[it.id]?.cachedAddress) == newAddress } -> configuredAddress.error = "That address is already configured"
                             else -> {
                                 runtime.preferCached = cachedSwitch.isChecked
                                 store.put(profile.preferCachedStoreKey, runtime.preferCached.toString())
@@ -1571,6 +1630,10 @@ class MainActivity : ThemedActivity() {
     }
 
     private fun showAddDevice() {
+        if (!authenticated || hasPendingOperations) {
+            toast("Finish the current action before adding a device")
+            return
+        }
         authenticate("Authenticate to add a BLE device") { ok ->
             if (!ok) return@authenticate
             val labels = arrayOf("ESPHome device", "Standalone device")
@@ -1626,7 +1689,7 @@ class MainActivity : ThemedActivity() {
                                 it.defaultAddress == null && runtimes[it.id]?.cachedAddress == null
                             } -> address.error = "Connect the existing device once so its address can be learned"
                             targetAddress != null && !targetAddress.matches(Regex("[0-9A-F]{2}(:[0-9A-F]{2}){5}")) -> address.error = "Use AA:BB:CC:DD:EE:FF"
-                            profiles.any { it.defaultAddress != null && it.defaultAddress == targetAddress } -> address.error = "That address is already configured"
+                            targetAddress != null && profiles.any { (it.defaultAddress ?: runtimes[it.id]?.cachedAddress) == targetAddress } -> address.error = "That address is already configured"
                             else -> {
                                 // Once two cards share one firmware/service UUID,
                                 // pin every card of that type to a learned address.
@@ -1687,6 +1750,7 @@ class MainActivity : ThemedActivity() {
         }
         stopClient(profile.id)
         profiles.removeAll { it.id == profile.id }
+        SharedPressQueue.forget(profile.id)
         runtimes.remove(profile.id)
         lastDeviceHealth.remove(profile.id)
         listOf(
@@ -1695,6 +1759,7 @@ class MainActivity : ThemedActivity() {
             profile.preferCachedStoreKey,
             profile.autoConnectStoreKey,
             profile.recordLocationStoreKey,
+            pskJournalKey(profile),
         ).forEach(store::remove)
         profileRepository.save(profiles)
         rebuildUi()
@@ -1704,7 +1769,7 @@ class MainActivity : ThemedActivity() {
         PressWidgetProvider.refreshAll(this)
         stopAllClients()
         setContentView(buildUi())
-        authOverlay.visibility = if (authenticated) View.GONE else View.VISIBLE
+        showLock(!authenticated)
         if (authenticated) startForegroundClients()
     }
 
@@ -1943,7 +2008,7 @@ class MainActivity : ThemedActivity() {
         runtimes.getValue(profile.id).psk = value
         if (restartClient) {
             stopClient(profile.id)
-            if (appForeground && authenticated) mainHandler.post { ensureClient(profile) }
+            if (appForeground && authenticated && runtimes.getValue(profile.id).autoConnect) mainHandler.post { ensureClient(profile) }
         }
     }
 
@@ -1969,6 +2034,7 @@ class MainActivity : ThemedActivity() {
                         try {
                             savePsk(profile, candidates[index], restartClient = false)
                             store.removeDurable(pskJournalKey(profile))
+                            runtime.recoveryRequired = false
                             stopClient(profile.id)
                             toast("Installed key verified and saved. Recovery complete.")
                             ensureClient(profile)

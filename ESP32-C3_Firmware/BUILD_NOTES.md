@@ -1,5 +1,7 @@
 # BLE Car Unlock Bridge — ESP-IDF Migration Notes
 
+For version 3 installation and provisioning, see the [upgrade guide](../UPGRADE_V3.md) and [USB instructions](OTA_BOOTSTRAP.md). These notes describe the earlier migration.
+
 ## What changed (Arduino → ESP-IDF)
 
 ### Power: the whole point

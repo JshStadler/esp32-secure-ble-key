@@ -32,8 +32,7 @@ internal class WidgetPressWindow {
     fun claim(now: Long): Boolean {
         if (sent || press?.claim(now) != true) return false
         sent = true
-        resultDeadline = maxOf(started + PendingButtonPress.RESULT_TIMEOUT_MS,
-            now + PendingButtonPress.RESULT_TIMEOUT_MS - PendingButtonPress.CONNECTION_TIMEOUT_MS)
+        resultDeadline = now + PendingButtonPress.RESULT_TIMEOUT_MS
         return true
     }
     fun timeout(now: Long): String? = when {

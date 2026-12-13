@@ -67,7 +67,7 @@ data class DeviceHealth(
         fun gateIdentity(value: String): DeviceHealth? = runCatching {
             require(value.length <= 256)
             val parts = value.split('|')
-            require(parts.size == 5 && parts.take(4) == listOf("blekey", "2", "gate-main", "gate"))
+            require(parts.size == 5 && parts[1] in listOf("2", "3") && parts.take(4) == listOf("blekey", parts[1], "gate-main", "gate"))
             val pairs = parts[4].split(',').filter { '=' in it }.map { it.substringBefore('=') to it.substringAfter('=') }
             require(pairs.map { it.first }.distinct().size == pairs.size)
             val fields = pairs.toMap()
@@ -78,7 +78,7 @@ data class DeviceHealth(
         fun signalOnly(espSignalSupported: Boolean = false) = DeviceHealth("", "", "", 0, "", "unknown", 0, 0, 0, 0, 0,
             hasFirmwareHealth = false, espSignalSupported = espSignalSupported)
         fun capabilities(value: String): List<String> = value.split('|').let {
-            if (it.size == 5 && it[0] == "blekey" && it[1] == "2" && it[3] == "car") it[4].split(',') else emptyList()
+            if (it.size == 5 && it[0] == "blekey" && it[1] in listOf("2", "3") && it[3] == "car") it[4].split(',') else emptyList()
         }
 
         fun parse(value: String): DeviceHealth? = runCatching {

@@ -176,8 +176,9 @@ class WidgetPressService : Service() {
             clearFeedback()
             session = requestId; widgetId = widget; authenticated = authorized
             val timeout = PressConnectionTimeout.milliseconds(readSetting(PressConnectionTimeout.STORE_KEY))
-            if (!window.tap(now(), requestId, timeout)) return
-            if (!SharedPressQueue.begin(profile.id, requestId, source) { cancelPress(requestId) }) {
+            val started = now()
+            if (!window.tap(started, requestId, timeout)) return
+            if (!SharedPressQueue.begin(profile.id, requestId, source, started + timeout) { cancelPress(requestId) }) {
                 window.cancel(); return
             }
             log("Queued ${source.name.lowercase()} press; connection deadline ${timeout / 1_000}s")
@@ -210,7 +211,7 @@ class WidgetPressService : Service() {
             log("${source.name.lowercase()} press canceled before sending; connection attempt retained")
             clearFeedback()
             publish("Canceled • connecting only")
-            SharedPressQueue.finish(profile.id, session)
+            SharedPressQueue.finish(profile.id, session, "Canceled before sending", now())
             scheduleCheck() // Keep the original connection deadline.
             val owned = generation
             val canceledSession = session
@@ -270,6 +271,12 @@ class WidgetPressService : Service() {
                 } }
                 override fun onDeviceAddress(address: String) { if (live()) store.put(profile.addressStoreKey, address) }
                 override fun onDeviceState(state: String) {}
+                override fun onCheckingReceipt() {
+                    if (live() && window.dispatched) {
+                        SharedPressQueue.checking(profile.id, session)
+                        publish("Checking result…")
+                    }
+                }
                 override fun onCommandResult(success: Boolean, message: String) { if (live() && window.dispatched) finishRequest(success, message) }
                 override fun onDiagnostic(message: String) { if (live()) log(message) }
                 override fun onPskUpdateResult(success: Boolean, message: String) {}
@@ -334,8 +341,13 @@ class WidgetPressService : Service() {
                     if (duration == BackgroundConnectionDuration.OFF) end("Tap to press")
                     else publish("Ready • ${duration.label}")
                 }.also { handler.postDelayed(it, 3_000) }
-            } else end(if (wasSent) "Unable to confirm — check the device" else result)
-            SharedPressQueue.finish(profile.id, session)
+            } else {
+                val outcome = if (wasSent && !result.startsWith("Not sent")) "Unable to confirm — check the device" else result
+                SharedPressQueue.finish(profile.id, session, outcome, now())
+                end(outcome)
+                return
+            }
+            SharedPressQueue.finish(profile.id, session, "Pressed", now())
         }
         fun log(value: String) = EventLog.add(this@WidgetPressService, EventLog.Kind.DIAGNOSTIC,
             "Background ${profile.displayName}: $value", deviceId = profile.id, deviceName = profile.displayName)
@@ -354,6 +366,7 @@ class WidgetPressService : Service() {
         }
         fun end(status: String, updateService: Boolean = true) {
             if (!current()) return
+            val finalStatus = if (window.dispatched) "Unable to confirm — check the device" else status
             sessions.remove(profile.id)
             automatic = null; automaticEvent = null
             window.cancel()
@@ -363,8 +376,8 @@ class WidgetPressService : Service() {
             // An idle widget link may be closed while a newer dashboard request
             // already owns this slot. Its teardown must not overwrite that UI.
             if (SharedPressQueue[profile.id]?.let { it.id != session } != true)
-                PressWidgetProvider.publish(this@WidgetPressService, profile.id, status)
-            SharedPressQueue.finish(profile.id, session)
+                PressWidgetProvider.publish(this@WidgetPressService, profile.id, finalStatus)
+            SharedPressQueue.finish(profile.id, session, finalStatus, now())
             BackgroundDeviceConnections.remove(profile.id)
             if (updateService) { if (sessions.isEmpty()) stopIfIdle() else foreground() }
         }

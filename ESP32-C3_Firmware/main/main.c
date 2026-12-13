@@ -23,7 +23,7 @@
  *
  * BLE GATT Service:
  *   - Challenge characteristic (read/notify): 16-byte random nonce
- *   - Command characteristic (write): 1-byte cmd type + 32-byte HMAC
+ *   - Command characteristic (write): op + 16-byte ID + 16-byte tag
  *   - Command Pt1/Pt2 (write): split-write path for low-MTU clients
  *   - Status characteristic (read/notify): result of last command
  *   - PSK Update characteristic (write): change PSK (requires auth)
@@ -65,7 +65,7 @@
 #include "psa/crypto.h"
 #include "psk_update.h"
 #include "psk_key_policy.h"
-#include "press_receipt.h"
+#include "../../ESPHome_Gate_Firmware/key_v3.h"
 
 /* BLE TX power control (NimBLE on C3) */
 #include "esp_bt.h"
@@ -109,7 +109,7 @@ static const char *TAG = "CAR_UNLOCK";
  * Configuration
  * ============================================================ */
 
-/* Default PSK - change this before flashing! 32+ chars recommended. */
+/* Production images use an existing NVS key. See tools/provision_car.py. */
 #define DEFAULT_PSK "CHANGE_ME_before_flashing_32chars!"
 
 /* ---- GPIO: Button ----
@@ -165,10 +165,7 @@ static radio_power_state_t radio_power_state = RADIO_POWER_STATE_INITIAL;
 #define NONCE_LEN 16
 
 /* Command type prefixes */
-#define CMD_AUTH_ONLY 0x01
-#define CMD_PRESS     0x02
 #define CMD_PSK_UPDATE 0x03
-#define COMMAND_AUTH_DOMAIN "BLEKEY-V2"
 #define COMMAND_DEVICE_BINDING "car-main"
 
 /* Max PSK length */
@@ -263,10 +260,6 @@ static const ble_uuid128_t ota_status_uuid =
  * ============================================================ */
 
 static char    current_psk[MAX_PSK_LEN + 1];
-static const ble_uuid128_t receipt_uuid = BLE_UUID128_INIT(
-    0x9c, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab,
-    0x90, 0x78, 0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1);
-
 /* GATT attribute handles (populated by NimBLE after registration) */
 static uint16_t challenge_val_handle;
 static uint16_t status_val_handle;
@@ -287,6 +280,7 @@ typedef struct {
     uint16_t conn_handle;
     esp_ota_handle_t handle;
     const esp_partition_t *partition;
+    int64_t progress_ms;
     uint32_t expected_size;
     uint32_t received;
     uint8_t expected_sha256[32];
@@ -306,24 +300,19 @@ typedef struct {
     uint8_t  auth_failures;
     char     status[PSK2_RECEIPT_SIZE];
     uint16_t status_length;
-    uint8_t receipt_id[16], receipt_mac[16], receipt_op, receipt_reply[19];
-    bool receipt_context, receipt_part, receipt_valid, receipt_compact;
-    int64_t receipt_started;
     int64_t  last_activity_at;  /* milliseconds from now_ms() */
 } client_state_t;
 
 static client_state_t clients[MAX_CONNECTIONS];
-static press_receipt_t press_receipts[RECEIPT_SLOTS];
-static int receipt_button_slot = -1;
+static key_history_t history;
 static struct ble_npl_event receipt_button_event;
-static struct ble_npl_callout receipt_expiry_callout;
 static void receipt_button_complete(struct ble_npl_event *event);
 
 /* Split command buffer for low-MTU clients (Garmin watches) */
 typedef struct {
     bool     has_part1;
     uint8_t  cmd_type;
-    uint8_t  hmac_part1[16];
+    uint8_t  request_id[16];
     uint16_t conn_handle;
     int64_t  part1_time;  /* milliseconds from now_ms() */
 } split_cmd_state_t;
@@ -417,16 +406,13 @@ static void button_timer_callback(void *arg) {
     gpio_set_level(DEBUG_LED_GPIO, 0);
 #endif
 
-    /* Only release hardware here. Keep all button/receipt state on the BLE
+    /* Only release hardware here. Keep all button state on the BLE
      * host queue: a second press must not start before completion is consumed. */
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &receipt_button_event);
 }
 
 static void receipt_button_complete(struct ble_npl_event *event) {
     (void)event;
-    if (receipt_button_slot >= 0 && press_receipts[receipt_button_slot].result == RECEIPT_PENDING)
-        press_receipts[receipt_button_slot].result = RECEIPT_PRESSED;
-    receipt_button_slot = -1;
     button_busy = false;
 }
 
@@ -750,8 +736,7 @@ static void set_status(uint16_t conn_handle, const char *msg) {
     }
 }
 
-/* AUTH2 uses the existing status handle; no GATT handles or CCCDs move.
- * Only a client explicitly requesting AUTH2 receives a binary proof. */
+/* Binary v3 replies are scoped to the initiating connection. */
 static void set_auth_result(uint16_t conn_handle, const uint8_t reply[19]) {
     int slot = find_client_by_handle(conn_handle);
     if (slot < 0) return;
@@ -932,64 +917,33 @@ static void request_ota_connection_params(uint16_t conn_handle) {
     }
 }
 
-/**
- * Verify HMAC payload against current nonce and PSK.
- * Always rotates the nonce afterwards (even on failure) to prevent replay.
- */
-static bool verify_auth(uint16_t conn_handle, uint8_t command,
-                        const uint8_t *payload, size_t len) {
-    int slot = ensure_client_slot(conn_handle);
-    if (slot < 0) {
-        LOG_W(TAG, "Auth failed: no client slot handle=%d", conn_handle);
-        return false;
-    }
+static bool start_pulse(void *unused) {
+    (void)unused;
+    return press_remote_button();
+}
 
-    if (!current_psk[0] || clients[slot].auth_failures >= 5) return false;
-    if (len != HMAC_LEN) {
-        LOG_W(TAG, "Auth failed: bad HMAC len handle=%d len=%d",
-              conn_handle, (int)len);
-        generate_nonce_for_slot(slot, true);
-        return false;
-    }
-
-    /* API v2: domain || NUL || device binding || NUL || command || nonce. */
-    uint8_t transcript[(sizeof(COMMAND_AUTH_DOMAIN) - 1) + 1 +
-                       (sizeof(COMMAND_DEVICE_BINDING) - 1) + 1 + 1 + NONCE_LEN];
-    size_t offset = 0;
-    memcpy(transcript + offset, COMMAND_AUTH_DOMAIN, sizeof(COMMAND_AUTH_DOMAIN) - 1);
-    offset += sizeof(COMMAND_AUTH_DOMAIN) - 1;
-    transcript[offset++] = 0;
-    memcpy(transcript + offset, COMMAND_DEVICE_BINDING, sizeof(COMMAND_DEVICE_BINDING) - 1);
-    offset += sizeof(COMMAND_DEVICE_BINDING) - 1;
-    transcript[offset++] = 0;
-    transcript[offset++] = command;
-    memcpy(transcript + offset, clients[slot].nonce, NONCE_LEN);
-
-    uint8_t expected[HMAC_LEN];
-    if (!compute_hmac(transcript, sizeof(transcript), current_psk, expected)) {
-        LOG_E(TAG, "Auth failed: HMAC compute error handle=%d slot=%d",
-              conn_handle, slot);
-        generate_nonce_for_slot(slot, true);
-        return false;
-    }
-
-    /* Constant-time comparison to prevent timing side-channels */
-    uint8_t diff = 0;
-    for (int i = 0; i < HMAC_LEN; i++) {
-        diff |= payload[i] ^ expected[i];
-    }
-
-    generate_nonce_for_slot(slot, true);  /* rotate unconditionally */
-    bool ok = (diff == 0);
-    if (!ok) {
-        clients[slot].auth_failures++;
-        if (clients[slot].auth_failures >= 5) {
+static void process_command(uint16_t handle, const uint8_t request[33]) {
+    int slot = ensure_client_slot(handle);
+    if (slot < 0 || clients[slot].closing || clients[slot].auth_failures >= 5) return;
+    uint8_t nonce[16], reply[19];
+    memcpy(nonce, clients[slot].nonce, sizeof(nonce));
+    bool valid = key_verify(compute_hmac, current_psk, COMMAND_DEVICE_BINDING, request, nonce);
+    generate_nonce_for_slot(slot, true);
+    if (!valid) {
+        clients[slot].authenticated = false;
+        set_status(handle, "ERR:AUTH");
+        if (++clients[slot].auth_failures >= 5) {
             clients[slot].closing = true;
-            ble_gap_terminate(conn_handle, BLE_ERR_CONN_TERM_LOCAL);
+            ble_gap_terminate(handle, BLE_ERR_CONN_TERM_LOCAL);
         }
+        return;
     }
-    LOG_I(TAG, "Auth %s handle=%d slot=%d", ok ? "OK" : "FAIL", conn_handle, slot);
-    return ok;
+    mark_authenticated(handle);
+    mark_ble_activity();
+    uint8_t result = key_execute(&history, now_ms(), 0, request, start_pulse, NULL);
+    if (key_reply(compute_hmac, current_psk, COMMAND_DEVICE_BINDING, request, nonce, result, reply))
+        set_auth_result(handle, reply);
+    else set_status(handle, "ERR:CRYPTO");
 }
 
 /* ============================================================
@@ -1023,7 +977,7 @@ static int chr_access_status(uint16_t conn_handle, uint16_t attr_handle,
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-/* Command characteristic: write with full 33-byte payload (1 cmd + 32 HMAC) */
+/* Command characteristic: write with full 33-byte payload (op + ID + tag) */
 static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -1032,43 +986,15 @@ static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
 
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
     LOG_I(TAG, "Command write handle=%d len=%d", conn_handle, len);
-    if (len < 1 || len > 33) {
-        LOG_W(TAG, "Command write bad length handle=%d len=%d", conn_handle, len);
-        set_status(conn_handle, "ERR:EMPTY");
-        return 0;
-    }
-
-    uint8_t buf[33];
-    os_mbuf_copydata(ctxt->om, 0, len, buf);
-
-    uint8_t cmd_type = buf[0];
-    const uint8_t *hmac_payload = buf + 1;
-    size_t hmac_len = len - 1;
-    LOG_I(TAG, "Command write parsed handle=%d cmd=0x%02x hmac_len=%d",
-          conn_handle, cmd_type, (int)hmac_len);
-
-    if (cmd_type != CMD_AUTH_ONLY && cmd_type != CMD_PRESS) {
-        LOG_W(TAG, "Command write unknown cmd handle=%d cmd=0x%02x",
-              conn_handle, cmd_type);
-        set_status(conn_handle, "ERR:UNKNOWN_CMD");
-        return 0;
-    }
-
-    if (verify_auth(conn_handle, cmd_type, hmac_payload, hmac_len)) {
-        mark_ble_activity();
-        mark_authenticated(conn_handle);
-        if (cmd_type == CMD_PRESS) {
-            set_status(conn_handle, press_remote_button() ? "OK:PRESSED" : "ERR:BUSY");
-        } else {
-            set_status(conn_handle, "OK:AUTH");
-        }
-    } else {
-        set_status(conn_handle, "ERR:AUTH");
-    }
+    uint8_t request[33];
+    invalidate_split_cmd_for(conn_handle);
+    if (len != sizeof(request) || os_mbuf_copydata(ctxt->om, 0, len, request) != 0)
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    process_command(conn_handle, request);
     return 0;
 }
 
-/* Command Part 1: first 17 bytes (1 cmd + 16 HMAC part 1) */
+/* Command Part 1: first 17 bytes (op + ID) */
 static int chr_access_command_pt1(uint16_t conn_handle, uint16_t attr_handle,
                                   struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -1078,6 +1004,7 @@ static int chr_access_command_pt1(uint16_t conn_handle, uint16_t attr_handle,
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
     LOG_I(TAG, "Command pt1 write handle=%d len=%d", conn_handle, len);
     if (len != 17) {
+        invalidate_split_cmd_for(conn_handle);
         LOG_W(TAG, "Command pt1 bad length handle=%d len=%d", conn_handle, len);
         set_status(conn_handle, "ERR:PT1_LEN");
         return 0;
@@ -1091,10 +1018,11 @@ static int chr_access_command_pt1(uint16_t conn_handle, uint16_t attr_handle,
     split_cmd_state_t *split_cmd = &split_cmds[slot];
 
     uint8_t buf[17];
-    os_mbuf_copydata(ctxt->om, 0, len, buf);
+    split_cmd->has_part1 = false;
+    if (os_mbuf_copydata(ctxt->om, 0, len, buf) != 0) return BLE_ATT_ERR_UNLIKELY;
 
     split_cmd->cmd_type    = buf[0];
-    memcpy(split_cmd->hmac_part1, buf + 1, 16);
+    memcpy(split_cmd->request_id, buf + 1, 16);
     split_cmd->has_part1   = true;
     split_cmd->conn_handle = conn_handle;
     split_cmd->part1_time  = now_ms();
@@ -1103,7 +1031,7 @@ static int chr_access_command_pt1(uint16_t conn_handle, uint16_t attr_handle,
     return 0;
 }
 
-/* Command Part 2: last 16 bytes of HMAC, reassemble and verify */
+/* Command Part 2: 16-byte tag, reassemble and verify */
 static int chr_access_command_pt2(uint16_t conn_handle, uint16_t attr_handle,
                                   struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -1150,39 +1078,18 @@ static int chr_access_command_pt2(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     uint8_t buf[16];
-    os_mbuf_copydata(ctxt->om, 0, 16, buf);
-
-    /* Reassemble full HMAC */
-    uint8_t full_hmac[HMAC_LEN];
-    memcpy(full_hmac, split_cmd->hmac_part1, 16);
-    memcpy(full_hmac + 16, buf, 16);
-    uint8_t cmd_type = split_cmd->cmd_type;
     split_cmd->has_part1 = false;
-    LOG_I(TAG, "Command split parsed handle=%d cmd=0x%02x", conn_handle, cmd_type);
+    if (os_mbuf_copydata(ctxt->om, 0, 16, buf) != 0) return BLE_ATT_ERR_UNLIKELY;
 
-    if (cmd_type != CMD_AUTH_ONLY && cmd_type != CMD_PRESS) {
-        LOG_W(TAG, "Command split unknown cmd handle=%d cmd=0x%02x",
-              conn_handle, cmd_type);
-        set_status(conn_handle, "ERR:UNKNOWN_CMD");
-        return 0;
-    }
-
-    if (verify_auth(conn_handle, cmd_type, full_hmac, HMAC_LEN)) {
-        mark_ble_activity();
-        mark_authenticated(conn_handle);
-        if (cmd_type == CMD_PRESS) {
-            set_status(conn_handle, press_remote_button() ? "OK:PRESSED" : "ERR:BUSY");
-        } else {
-            set_status(conn_handle, "OK:AUTH");
-        }
-    } else {
-        set_status(conn_handle, "ERR:AUTH");
-    }
+    uint8_t request[33];
+    request[0] = split_cmd->cmd_type;
+    memcpy(request + 1, split_cmd->request_id, 16);
+    memcpy(request + 17, buf, 16);
+    process_command(conn_handle, request);
     return 0;
 }
 
-/* PSK2 rejects the old plaintext update format. The ordinary API-v2
- * command and Garmin characteristic table remain unchanged. */
+/* PSK2 keeps its own authenticated envelope on the key update handle. */
 static int chr_access_psk_update(uint16_t conn_handle, uint16_t attr_handle,
                                  struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
@@ -1325,118 +1232,6 @@ static int chr_access_ota_status(uint16_t conn_handle, uint16_t attr_handle,
 
 /* RCP1 is fragmented into <=18-byte writes and a 19-byte authenticated read,
  * so the same protocol works on Android and Garmin's default ATT MTU. */
-static void schedule_receipt_expiry(void) {
-    int64_t now = now_ms(), remaining = RECEIPT_TTL_MS;
-    bool active = false;
-    for (int i = 0; i < RECEIPT_SLOTS; ++i) {
-        if (!press_receipts[i].result) continue;
-        active = true;
-        int64_t until = press_receipts[i].created_ms + RECEIPT_TTL_MS - now;
-        if (until < remaining) remaining = until;
-    }
-    if (active) ble_npl_callout_reset(&receipt_expiry_callout,
-        ble_npl_time_ms_to_ticks32((uint32_t)(remaining > 0 ? remaining : 1)));
-    else ble_npl_callout_stop(&receipt_expiry_callout);
-}
-
-static void receipt_expiry_callback(struct ble_npl_event *event) {
-    (void)event;
-    receipt_expire(press_receipts, now_ms());
-    schedule_receipt_expiry();
-}
-
-static int chr_access_receipt(uint16_t conn_handle, uint16_t attr_handle,
-                              struct ble_gatt_access_ctxt *ctxt, void *arg) {
-    (void)attr_handle; (void)arg;
-    int slot = ensure_client_slot(conn_handle);
-    if (slot < 0) return BLE_ATT_ERR_UNLIKELY;
-    client_state_t *client = &clients[slot];
-    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        if (!client->receipt_valid) return BLE_ATT_ERR_UNLIKELY;
-        return os_mbuf_append(ctxt->om, client->receipt_reply, 19) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
-    }
-    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
-    uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-    uint8_t packet[49];
-    if (len < 1 || len > sizeof(packet) || os_mbuf_copydata(ctxt->om, 0, len, packet) != 0)
-        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-    if (packet[0] == 0xf0 && len == 17) {
-        memcpy(client->receipt_id, packet + 1, 16);
-        client->receipt_context = true; client->receipt_part = false; client->receipt_valid = false;
-        client->receipt_compact = false;
-        client->receipt_started = now_ms();
-        return 0;
-    }
-    /* One write at MTU >= 52: opcode + independent client ID + full HMAC.
-     * Same RCP1 PROVE transcript and 128-bit device proof as the legacy path. */
-    bool full_auth = packet[0] == 0xf3 && len == 49;
-    if (full_auth) {
-        memcpy(client->receipt_id, packet + 1, 16);
-        memcpy(client->receipt_mac, packet + 17, 16);
-        client->receipt_op = RECEIPT_PROVE;
-        client->receipt_context = true; client->receipt_part = true;
-        client->receipt_valid = false; client->receipt_compact = true;
-        client->receipt_started = now_ms();
-    }
-    if (!client->receipt_context || now_ms() - client->receipt_started > 5000) {
-        client->receipt_context = false; client->receipt_part = false;
-        return BLE_ATT_ERR_UNLIKELY;
-    }
-    if ((packet[0] == 0xf1 || packet[0] == 0xf4) && len == 18 &&
-        packet[1] >= RECEIPT_PROVE && packet[1] <= RECEIPT_ACK &&
-        (packet[0] != 0xf4 || packet[1] == RECEIPT_PROVE)) {
-        client->receipt_compact = packet[0] == 0xf4;
-        client->receipt_op = packet[1];
-        memcpy(client->receipt_mac, packet + 2, 16); client->receipt_part = true;
-        return 0;
-    }
-    if ((!full_auth && (packet[0] != 0xf2 || len != 17)) || !client->receipt_part) return BLE_ATT_ERR_UNLIKELY;
-    client->receipt_context = false; client->receipt_part = false;
-    uint8_t nonce[16], transcript[64], expected[32], supplied[32];
-    memcpy(nonce, client->nonce, 16);
-    memcpy(supplied, client->receipt_mac, 16);
-    memcpy(supplied + 16, packet + (full_auth ? 33 : 1), 16);
-    size_t size = receipt_transcript(transcript, false, client->receipt_op, client->receipt_id, nonce, 0);
-    bool valid = current_psk[0] && compute_hmac(transcript, size, current_psk, expected) &&
-        constant_time_equal(expected, supplied, 32);
-    generate_nonce_for_slot(slot, client->receipt_compact);
-    if (!valid) {
-        if (++client->auth_failures >= MAX_AUTH_FAILURES) {
-            client->closing = true;
-            ble_gap_terminate(conn_handle, BLE_ERR_CONN_TERM_LOCAL);
-        }
-        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
-    }
-    mark_authenticated(conn_handle);
-    uint8_t result = RECEIPT_PROVED;
-    if (client->receipt_op != RECEIPT_PROVE) {
-        int found = receipt_find(press_receipts, client->receipt_id, now_ms());
-        if (client->receipt_op == RECEIPT_PRESS && found < 0) {
-            found = receipt_reserve(press_receipts, client->receipt_id, now_ms());
-            schedule_receipt_expiry();
-            if (found >= 0) {
-                /* Reserve before any GPIO side effect. Completion is posted back
-                 * to this host queue after the timer releases the output. */
-                if (button_busy || receipt_button_slot >= 0 || !press_remote_button())
-                    press_receipts[found].result = RECEIPT_BUSY;
-                else receipt_button_slot = found;
-            }
-        } else if (client->receipt_op == RECEIPT_ACK && found >= 0) {
-            receipt_ack(&press_receipts[found]);
-        }
-        result = found >= 0 ? press_receipts[found].result :
-            (client->receipt_op == RECEIPT_PRESS ? RECEIPT_FULL : RECEIPT_UNKNOWN);
-    }
-    mark_ble_activity();
-    size = receipt_transcript(transcript, true, client->receipt_op, client->receipt_id, nonce, result);
-    if (!compute_hmac(transcript, size, current_psk, expected)) return BLE_ATT_ERR_UNLIKELY;
-    client->receipt_reply[0] = 0xb1; client->receipt_reply[1] = client->receipt_op;
-    client->receipt_reply[2] = result; memcpy(client->receipt_reply + 3, expected, 16);
-    client->receipt_valid = true;
-    if (client->receipt_compact) set_auth_result(conn_handle, client->receipt_reply);
-    return 0;
-}
-
 static int chr_access_ota_control(uint16_t conn_handle, uint16_t attr_handle,
                                   struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
@@ -1572,6 +1367,7 @@ static int chr_access_ota_control(uint16_t conn_handle, uint16_t attr_handle,
             return 0;
         }
         ota_session.hash_started = true;
+        ota_session.progress_ms = now_ms();
         request_ota_connection_params(conn_handle);
         mark_ble_activity();
         set_ota_status(conn_handle, "OTA:READY");
@@ -1658,6 +1454,7 @@ static int chr_access_ota_data(uint16_t conn_handle, uint16_t attr_handle,
         return 0;
     }
     ota_session.received += chunk_len;
+    ota_session.progress_ms = now_ms();
     mark_authenticated(conn_handle);
     mark_ble_activity();
     return 0;
@@ -1731,11 +1528,6 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                 .access_cb  = chr_access_ota_status,
                 .val_handle = &ota_status_val_handle,
                 .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
-            },
-            {
-                .uuid = &receipt_uuid.u,
-                .access_cb = chr_access_receipt,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
             },
             { 0 }, /* Terminator */
         },
@@ -2016,6 +1808,12 @@ static void nimble_host_task(void *param) {
 static void maintain_ble_state(void) {
     int64_t now = now_ms();
     sync_radio_power(false);
+    // A connected but stalled updater must not hold the OTA partition indefinitely.
+    if (ota_session.active && now - ota_session.progress_ms >= 60000) {
+        uint16_t owner = ota_session.conn_handle;
+        ota_abort_session();
+        set_ota_status(owner, "ERR:OTA_TIMEOUT");
+    }
     uint32_t recoveries_before = adv_recoveries;
     uint32_t ghosts_before = ghost_reaps;
         /* ---- Ghost slot reaper ----
@@ -2106,13 +1904,12 @@ static void maintain_ble_state(void) {
             }
         }
 
-        receipt_expire(press_receipts, now);
         check_running_ota_image(current_psk[0] && ble_synced && task_wdt_monitored &&
             recoveries_before == adv_recoveries && ghosts_before == ghost_reaps &&
             (nimble_count >= MAX_CONNECTIONS || ble_gap_adv_active()));
 
         /* ---- Hard restart (unconditional, guards against long-running drift) ---- */
-        if (now > (int64_t)HARD_RESTART_SEC * 1000 && !ota_session.active && !button_busy && !receipt_waiting(press_receipts)) {
+        if (now > (int64_t)HARD_RESTART_SEC * 1000 && !ota_session.active && !button_busy && !key_history_active(&history, now)) {
             LOG_E(TAG, "Hard restart after %d hours", HARD_RESTART_SEC / 3600);
             restart_with_reason(REBOOT_DAILY);
         }
@@ -2245,7 +2042,6 @@ void app_main(void) {
 
     ble_npl_event_init(&ble_health_event, ble_health_event_callback, NULL);
     ble_npl_event_init(&receipt_button_event, receipt_button_complete, NULL);
-    ble_npl_callout_init(&receipt_expiry_callout, nimble_port_get_dflt_eventq(), receipt_expiry_callback, NULL);
     ble_npl_callout_init(&slow_adv_callout, nimble_port_get_dflt_eventq(), slow_adv_callback, NULL);
 
     /* ---- Task watchdog ---- */

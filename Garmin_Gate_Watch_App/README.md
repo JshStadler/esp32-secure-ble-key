@@ -1,22 +1,12 @@
-# BLE Gate Key
+# BLE Gate Key 3.0
 
-This is a standalone Garmin app with its own application ID, so it can be
-installed alongside BLE Car Key.
+Use the [matching 3.0 firmware](../UPGRADE_V3.md). The two watch apps have
+different application IDs and can be installed together. The shared handler
+checks the signed result for the current device family, request and challenge.
 
-The app accepts the previously logged test address `A0:B7:65:4A:15:EE`, the
-advertised name `centurion-d5-evo`, or the gate-specific `b1b2c3d4-...` service
-UUID family. It cannot select the car ESP.
-
-## Watch status
-
-- The screen shows concise states such as `Scanning`, `Connecting`,
-  `Connected`, `Pressed`, and `Auth failed`.
-- Detailed address, name, RSSI, and GATT diagnostics remain in the debug log
-  and are not drawn on the round watch screen.
-
-Configure the app PSK to the assigned ESPHome key slot before authenticated
-button presses. In Garmin Connect or the Connect IQ Store app, open the watch,
-select the BLE Gate Key app, open Settings, and enter the PSK in the masked,
-required field. The app displays `Set PSK in Connect IQ` until configured.
-Save/sync the setting; a running app applies the change immediately, and a
-newly opened app reads the saved value at startup.
+Set the Gate device PSK in the masked app settings in Garmin Connect or
+Connect IQ and sync. A missing PSK prevents scanning. Use SELECT to press
+or to cancel a queued request during the ten-second countdown. While the
+watch is sending or checking a result, SELECT cannot start another press.
+If confirmation fails, check the device before trying again. BACK exits.
+MENU resets the cached pairing. The app closes after two minutes of inactivity.

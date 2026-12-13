@@ -30,6 +30,7 @@ class DeviceCardLayoutTest {
         RuntimeEnvironment.setFontScale(2f)
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.create().get()
+            MainActivity::class.java.getDeclaredField("authenticated").apply { isAccessible = true }.set(activity, true)
             val profilesField = MainActivity::class.java.getDeclaredField("profiles").apply { isAccessible = true }
             @Suppress("UNCHECKED_CAST")
             val profiles = profilesField.get(activity) as MutableList<BleDeviceProfile>

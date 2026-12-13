@@ -2,7 +2,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include "press_receipt.h"
 
 #define BUTTON_GPIO 1
 #define DEBUG_LED_GPIO 2
@@ -18,8 +17,6 @@ typedef int esp_err_t;
 struct ble_npl_event { int unused; };
 static struct ble_npl_event receipt_button_event;
 static bool button_busy, event_queued;
-static int receipt_button_slot = -1;
-static press_receipt_t press_receipts[RECEIPT_SLOTS];
 static int button_timer, timer_result, timer_starts, direction, led;
 static void gpio_set_direction(int pin, int mode) { assert(pin == BUTTON_GPIO); direction = mode; }
 static void gpio_set_level(int pin, int value) { if (pin == DEBUG_LED_GPIO) led = value; }
@@ -38,28 +35,21 @@ static void dispatch_completion(void) {
 
 int main(void) {
     // A timer can preempt the host immediately after starting the pulse, even
-    // before the caller associates its receipt. It must not read that slot.
+    // before the host returns. Only the completion event releases the busy flag.
     assert(press_remote_button());
     button_timer_callback(NULL);
     assert(direction == GPIO_MODE_INPUT && led == 0);
     assert(button_busy && !press_remote_button() && timer_starts == 1);
-    receipt_button_slot = 4;
-    press_receipts[4].result = RECEIPT_PENDING;
     dispatch_completion();
-    assert(!button_busy && receipt_button_slot == -1);
-    assert(press_receipts[4].result == RECEIPT_PRESSED);
 
-    // A normal command can be followed by a receipt command only after its
+    // A normal command can be followed by another command only after its
     // completion event. It must not inherit the old pulse's completion.
     assert(press_remote_button());
     button_timer_callback(NULL);
     assert(!press_remote_button());
     dispatch_completion();
     assert(press_remote_button());
-    receipt_button_slot = 5; press_receipts[5].result = RECEIPT_PENDING;
-    assert(press_receipts[5].result != RECEIPT_PRESSED);
     button_timer_callback(NULL); dispatch_completion();
-    assert(press_receipts[5].result == RECEIPT_PRESSED);
 
     // Failure to arm the release timer must restore both hardware outputs.
     timer_result = 1;

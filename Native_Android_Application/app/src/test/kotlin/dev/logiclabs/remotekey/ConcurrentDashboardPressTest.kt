@@ -49,6 +49,31 @@ class ConcurrentDashboardPressTest {
         settings.dismiss()
     }
 
+    @Test fun dashboardTracksAWidgetThroughQueueDispatchAndRecovery() = withDashboard { activity, buttons, _ ->
+        val button = buttons.getValue("car")
+        val views = field(activity, "deviceViews") as Map<*, *>
+        val status = field(views["car"]!!, "statusText") as android.widget.TextView
+        val now = android.os.SystemClock.elapsedRealtime()
+        assertTrue(SharedPressQueue.begin("car", "test-widget", SharedPressQueue.Source.WIDGET, now + 10_000) {})
+        try {
+            assertEquals("Cancel", button.text)
+            assertEquals("Widget press queued · 10s left", status.text)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            assertEquals("Widget press queued · 8s left", status.text)
+            SharedPressQueue.markDispatched("car", "test-widget")
+            assertFalse(button.isEnabled)
+            SharedPressQueue.checking("car", "test-widget")
+            assertEquals("Checking…", button.text)
+            assertTrue(buttons.getValue("gate").isEnabled)
+            SharedPressQueue.finish("car", "test-widget", "Unable to confirm — check the device", now)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            assertTrue(status.text.startsWith("Unable to confirm"))
+        } finally {
+            SharedPressQueue.finish("car", "test-widget")
+            SharedPressQueue.forget("car")
+        }
+    }
+
     @Test fun stoppedClientIsReplacedWithoutRestartingTheActivity() = withDashboard { activity, buttons, _ ->
         buttons.getValue("car").performClick()
         buttons.getValue("car").performClick() // Cancel the unsent authorization.
