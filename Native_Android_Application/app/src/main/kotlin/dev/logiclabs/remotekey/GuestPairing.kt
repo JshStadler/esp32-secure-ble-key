@@ -10,9 +10,15 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Short-lived, in-person P-256 exchange. Both QRs are public and must be
- * scanned directly from the other phone. No server, photos or private QR data. */
+/** The text and QR forms carry the same public data. Verify the request
+ * fingerprint directly with the guest before granting a slot. */
 internal class GuestPairing(private val binding: String) {
+    companion object {
+        fun fingerprint(request: String): String =
+            MessageDigest.getInstance("SHA-256").digest(request.toByteArray()).take(8)
+                .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+                .chunked(4).joinToString(" ")
+    }
     private val pair = KeyPairGenerator.getInstance("EC").run {
         initialize(ECGenParameterSpec("secp256r1"))
         generateKeyPair()

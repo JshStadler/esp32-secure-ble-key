@@ -27,7 +27,7 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.1.0-access` and
+After boot, logs must show `gate-ble-v3.1.1-access` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
@@ -134,5 +134,5 @@ reboots.
 7. Disconnect the Wi-Fi access point and confirm Android/watch BLE operation
    still works while the ESP attempts its normal Wi-Fi recovery.
 
-The package does not alter the existing Home Assistant API, OTA, web server,
-cover, status detection, or fallback access-point configuration.
+The gate retains its API encryption, OTA, web server, cover, status detection
+and fallback access point. Review any automations using the old BLE event names.

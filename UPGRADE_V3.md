@@ -27,7 +27,7 @@ are supplied.
 
 For a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
 the same firmware signing key, use the **existing** Android app's local
-firmware picker. Select `Car/BLE-Car-Key-v3.1.0-signed-ota.bin` only. Keep
+firmware picker. Select `Car/BLE-Car-Key-v3.1.1-signed-ota.bin` only. Keep
 power stable throughout the transfer and for at least two minutes after
 restart. The old app will lose authentication once the new image starts.
 Use the new app in step 3 to verify the running version before retrying.
@@ -57,19 +57,19 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.1.0-access` after restart. The gate must be compiled locally
+`gate-ble-v3.1.1-access` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone
 
-Install `Android/Remote-Key-v3.1.0.apk` over the current Remote Key release
+Install `Android/Remote-Key-v3.1.1.apk` over the current Remote Key release
 without clearing app data. The AAB is for store distribution. On a fresh
 install, grant Bluetooth access and add a Standalone device for Car and an
 ESPHome device for Gate. Check the selected device and key for each card.
 Saving a key and authenticating a device do not press the remote.
 
 Open the car's device settings and refresh device health. Confirm firmware
-`3.1.0` and **Validated** after OTA startup. A first USB flash may show **Initial / USB installation**. If the bootloader reverted to an
+`3.1.1` and **Validated** after OTA startup. A first USB flash may show **Initial / USB installation**. If the bootloader reverted to an
 earlier version, use USB recovery or a compatible old client. Check that the
 gate card shows the expected controller state.
 
@@ -81,12 +81,16 @@ within BLE range. A controller supports one recoverable owner PSK and 16
 named guest slots. A slot is separate from the number of active connections.
 
 - **Android phone** — On the guest phone, add the correct controller type
-  and tap **Join with QR code** in the initial PSK dialog. On the owner's
-  phone choose **Pair an Android phone**, name it and scan the guest's code.
-  Approve the request. On the guest phone tap **Scan approval**, scan the
-  owner's response and save. Scan directly from each other's screens.
-  Both codes carry public information. No PSK is typed or shown. Keep both
-  apps in the foreground and complete the exchange within three minutes.
+  and tap **Join with QR or text** in the initial PSK dialog. On the owner’s
+  phone choose **Pair an Android phone** and name it. On both phones you can
+  use **Scan QR** or **Copy pairing text** and paste the complete text into
+  the other phone with **Use text**. Compare all four groups of the request
+  fingerprint in person or over a trusted call before approving. Cancel if
+  they differ. On the guest phone tap **Enter approval**, scan or paste the
+  owner’s response and save. Both messages are public. No PSK is shared.
+  If you switch apps on the guest phone, reopen Join for the same controller
+  within three minutes of starting. A restart loses the request. Copy the
+  approval before leaving the owner screen because it closes on backgrounding.
 - **Garmin** — Choose **Create a Garmin watch key**, name the watch and
   approve. Save the complete 37-character key, including the `RKnn-` prefix,
   while shown. Issue a different key for each watch and controller.

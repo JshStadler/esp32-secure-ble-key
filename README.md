@@ -13,7 +13,8 @@ for the order of operations, USB recovery, and first-time key setup.
 
 - One private owner PSK per controller restores access on a replacement phone.
   **Manage access** issues up to 16 independent, named press-only credentials.
-  Pair a phone by scanning two public QR codes or issue a Garmin watch key.
+  Pair a phone with QR codes or their text equivalents. Issue a separate
+  key for each Garmin watch.
   Suspend or revoke one credential without changing the rest.
 - Both clients and controllers derive the next single-use challenge from the
   verified reply. The normal path removes a challenge read on the watch and
@@ -23,6 +24,8 @@ for the order of operations, USB recovery, and first-time key setup.
   guest slots, including approving pending grants. No guest key is sent to HA.
 - Power, advertising and scanning settings are unchanged. Compare timings
   and energy on hardware before drawing conclusions about speed or battery life.
+
+See the [3.1.1 review and remaining hardware checks](REVIEW_3_1_1.md).
 
 ## Dashboard and reliability
 

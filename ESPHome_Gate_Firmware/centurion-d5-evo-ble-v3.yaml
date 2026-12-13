@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.1.0-access"
+  gate_ble_build: "gate-ble-v3.1.1-access"
 
   # Gate LED pulse-meter decoder tuning. pulse_meter captures rising edges
   # in its ISR path; the shared binary sensor is only used to determine the
@@ -40,7 +40,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.0,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.1,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -332,10 +332,7 @@ esp32_ble_server:
         id(gate_ble_activity_ms)[slot] = millis();
         id(gate_ble_closing)[slot] = false;
         id(gate_ble_auth_failures)[slot] = 0;
-        for (size_t offset = 0; offset < id(gate_ble_nonces)[slot].size(); offset += 4) {
-          const uint32_t random = random_uint32();
-          memcpy(id(gate_ble_nonces)[slot].data() + offset, &random, 4);
-        }
+        esp_fill_random(id(gate_ble_nonces)[slot].data(), id(gate_ble_nonces)[slot].size());
         id(gate_ble_split_pending)[slot] = false;
         id(gate_ble_authenticated)[slot] = false;
         id(gate_ble_statuses)[slot] = "READY";

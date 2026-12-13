@@ -35,7 +35,7 @@ Keep each controller's owner PSK in a password manager. Open **Manage access**
 in that controller's settings to enroll a phone or watch and manage approvals.
 The app authenticates the owner before opening the list. The controller checks
 every change and rejects stale revisions. Guests get press and confirmation
-access and live Gate state. For QR pairing and lost-phone recovery see the
+access and live Gate state. For QR or text pairing and lost-phone recovery see the
 [access guide](../UPGRADE_V3.md#4-share-press-access). Camera use is optional
 and limited to the foreground pairing step.
 

@@ -58,6 +58,20 @@ class AccessProtocolTest {
         assertThrows(Exception::class.java) { phone.approve(phone.request, 1) }
     }
 
+    @Test fun pairingTextAndQrAreInterchangeableAndTheFingerprintTracksTheRequest() {
+        val phone = GuestPairing("gate-main")
+        val pasted = ("  " + phone.request + "\r\n").trim()
+        val fingerprint = GuestPairing.fingerprint(pasted)
+        assertEquals(fingerprint, GuestPairing.fingerprint(scan(phone.request)))
+        assertTrue(Regex("[a-f0-9]{4}( [a-f0-9]{4}){3}").matches(fingerprint))
+        assertNotEquals(fingerprint, GuestPairing.fingerprint(GuestPairing("gate-main").request))
+        val owner = GuestPairing("gate-main")
+        val approval = owner.approve(pasted, 1)
+        assertEquals(approval.credential, phone.accept((" " + approval.code).trim()))
+        assertThrows(Exception::class.java) { owner.approve(pasted.dropLast(1), 1) }
+        assertThrows(Exception::class.java) { phone.accept(approval.code.dropLast(1)) }
+    }
+
     @Test fun guestSelectorIsAuthenticatedAndNextNonceRequiresBothCallbacks() {
         val id = KeyExchange.newId()
         val exchange = KeyExchange(BleDeviceProfiles.CAR, KeyExchange.PROVE, id, nonce, guest)

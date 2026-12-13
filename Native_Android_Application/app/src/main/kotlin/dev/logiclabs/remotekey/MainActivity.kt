@@ -268,6 +268,7 @@ class MainActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        accessPanel.discardRequest()
         mainHandler.removeCallbacks(dashboardTick)
         SharedPressQueue.unobserve(sharedPressObserver)
         BackgroundDeviceConnections.unobserve(backgroundConnectionObserver)
@@ -1614,7 +1615,7 @@ class MainActivity : ThemedActivity() {
         current?.let { layout.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
         layout.addView(next, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         confirm?.let { layout.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
-        if (initialSetup) layout.addView(primaryButton("Join with QR code") {
+        if (initialSetup) layout.addView(primaryButton("Join with QR or text") {
             accessPanel.join(profile) { key ->
                 if (appForeground && authenticated && profile in profiles && runtime.psk.isEmpty()) {
                     savePsk(profile, key)

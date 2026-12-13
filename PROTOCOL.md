@@ -25,7 +25,7 @@ new PROVE or PRESS. A QUERY reuses the entire original press ID.
 
 Write to `92` with MTU ≥ 36. With MTU 23 send 17 bytes to `95` followed by
 16 to `96` within five seconds on the same connection. Read `93` for Gate
-or subscribe to `93` on Car. Android can fall back to a retained Car result
+or subscribe to `93` on Car. Both clients can fall back to a retained Car result
 if the notification is lost. A write callback cannot confirm the result.
 
 ### Wire format
@@ -96,7 +96,9 @@ For in-person Android enrollment each phone generates an ephemeral P-256
 key pair. The two QR codes exchange canonical public keys and controller
 family. HKDF-SHA256 binds both messages and the approved slot. The first
 16 output bytes form the guest secret, the other 16 key a confirmation MAC.
-Scan the codes directly on trusted screens. The owner phone sends the new
+Compare the first eight SHA-256 bytes of the exact UTF-8 request, displayed
+as four groups of hex digits, over an independent trusted channel. A copied
+request is public and does not prove who sent it. The owner phone sends the new
 credential to the controller in the encrypted grant. A watch receives a
 random independent 128-bit secret through its masked Connect IQ setting.
 A copied credential authorizes its holder until suspended or revoked.
@@ -110,7 +112,7 @@ A copied credential authorizes its holder until suspended or revoked.
   result. Neither duplicate requests nor queries extend the lifetime. A
   full table refuses additional presses without evicting live records.
   Both controllers scope records to the authenticated slot and clear its records on revocation.
-- Android can read a retained notification result before reconnecting. After
+- Android and Garmin read the retained car result after 900 ms if the\n  notification is missing. After
   link loss Android and Garmin retain the request ID and send only QUERY with
   a fresh challenge. The confirmation window lasts 18 seconds from dispatch.
   Expiry, process death or a device reset can leave a press unconfirmed.
@@ -133,7 +135,7 @@ owner connection, an explicit read appends comma-separated health fields to this
 capability list. The two lines below are concatenated without a newline on the wire.
 
 ```text
-,fw=3.1.0,build=012345abcdef,idf=v6.0.1,up=123,reset=power_on,ota=valid,heap=120000,minheap=100000,links=1,advrec=0,ghost=0
+,fw=3.1.1,build=012345abcdef,idf=v6.0.1,up=123,reset=power_on,ota=valid,heap=120000,minheap=100000,links=1,advrec=0,ghost=0
 ,fastmin=80,fastmax=160,slowmin=320,slowmax=640,idlesec=60,advmode=recent
 ```
 

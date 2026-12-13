@@ -24,6 +24,7 @@ class BleHandler extends Ble.BleDelegate {
     var _part2 = null;
     var _writeStage = 0;
     var _earlyStatus = null;
+    var _readingStatus = false;
     var _retries = 0;
     // Scan, connect, ATT, delayed reads and reconnect are mutually exclusive.
     // Leave two independent timers for user inactivity and press deadlines.
@@ -68,7 +69,7 @@ class BleHandler extends Ble.BleDelegate {
     private function show(text) { _statusText = text; WatchUi.requestUpdate(); }
     function startConnectionWindow() {
         recordInteraction();
-        if (!configured()) { _stopped = true; _state = STATE_ERROR; show("Set PSK in Connect IQ"); return; }
+        if (!configured()) { _stopped = true; _state = STATE_ERROR; show("Set watch key in Connect IQ"); return; }
         _stopped = false;
         if (_registered) { startScan(); } else { show("Preparing Bluetooth..."); }
     }
@@ -231,7 +232,7 @@ class BleHandler extends Ble.BleDelegate {
     function sendPress() {
         recordInteraction();
         if (_checking || isSending()) { return; }
-        if (!configured()) { show("PSK not set"); return; }
+        if (!configured()) { show("Set watch key"); return; }
         if (_hasPendingPress) {
             _hasPendingPress = false; _intentTimer.stop(); show("Canceled"); return;
         }
@@ -295,7 +296,7 @@ class BleHandler extends Ble.BleDelegate {
             if (status != Ble.STATUS_SUCCESS || !(value instanceof Lang.ByteArray) || value.size() != 16) { recover("Invalid challenge", false); return; }
             _phaseTimer.stop();
             sendCommand(value);
-        } else if (CarKeyProfile.READ_STATUS && uuid.equals(CarKeyProfile.STATUS_CHAR_UUID) && _state == STATE_WAITING_STATUS) {
+        } else if (_readingStatus && uuid.equals(CarKeyProfile.STATUS_CHAR_UUID) && _state == STATE_WAITING_STATUS) {
             if (status != Ble.STATUS_SUCCESS) { recover("Status read failed", false); return; }
             finishStatus(value);
         }
@@ -340,15 +341,18 @@ class BleHandler extends Ble.BleDelegate {
             catch (e) { recover("Write failed", false); }
         } else if (_writeStage == 2 && uuid.equals(CarKeyProfile.COMMAND_PT2_CHAR_UUID)) {
             if (status != Ble.STATUS_SUCCESS) { recover("Write failed", false); return; }
-            _part2 = null; _writeStage = 0; _state = STATE_WAITING_STATUS;
+            _part2 = null; _writeStage = 0; _state = STATE_WAITING_STATUS; _readingStatus = false;
             _phaseTimer.stop();
             if (_earlyStatus != null) { var early = _earlyStatus; _earlyStatus = null; finishStatus(early); }
             else if (CarKeyProfile.READ_STATUS) { readStatus(); }
-            else { armOperation(); }
+            // Missing car notification? Read the retained receipt once on
+            // this link before resorting to a reconnect and QUERY.
+            else { _phaseTimer.start(method(:readStatus), 900, false); }
         }
     }
     function readStatus() as Void {
-        if (_stopped || _state != STATE_WAITING_STATUS) { return; }
+        if (_stopped || _state != STATE_WAITING_STATUS || _readingStatus) { return; }
+        _readingStatus = true;
         var c = characteristic(CarKeyProfile.STATUS_CHAR_UUID);
         if (c == null) { recover("Status unavailable", false); return; }
         armOperation();
@@ -357,7 +361,9 @@ class BleHandler extends Ble.BleDelegate {
     function onCharacteristicChanged(c, value) {
         if (CarKeyProfile.READ_STATUS || !ownsCharacteristic(c) || !c.getUuid().equals(CarKeyProfile.STATUS_CHAR_UUID)) { return; }
         if (_state == STATE_SENDING_COMMAND && _writeStage == 2) { _earlyStatus = value; }
-        else if (_state == STATE_WAITING_STATUS) { finishStatus(value); }
+        // Wait for the outstanding ATT read to complete before dispatching
+        // any queued press. Both paths authenticate the same receipt.
+        else if (_state == STATE_WAITING_STATUS && !_readingStatus) { finishStatus(value); }
     }
     private function finishStatus(value) {
         if (_pendingCommand == null) { return; }
@@ -425,7 +431,7 @@ class BleHandler extends Ble.BleDelegate {
         if (wasReady) { vibrateDisconnected(); }
         show(_uncertainOutcome ? "Unable to confirm" : message);
         _retries++;
-        _phaseTimer.start(method(:onReconnectTimer), _retries < 3 ? 1500 : 3000, false);
+        _phaseTimer.start(method(:onReconnectTimer), (_checking && _retries == 1) ? 400 : (_retries < 3 ? 1500 : 3000), false);
     }
     private function vibrateConnected() { vibratePattern([new Toybox.Attention.VibeProfile(100, 80)]); }
     private function vibrateDisconnected() { vibratePattern([new Toybox.Attention.VibeProfile(100, 80), new Toybox.Attention.VibeProfile(0, 60), new Toybox.Attention.VibeProfile(100, 80)]); }

@@ -62,6 +62,25 @@ internal class AccessPanel(private val host: MainActivity) {
         show(dialog("Device access").setMessage(text).setPositiveButton("Close", null))
     }
 
+    private fun receiveCode(title: String, receive: (String) -> Unit) {
+        val input = EditText(host).apply {
+            hint = "Paste pairing text"
+            setTextColor(AppAppearance.colors(host).text)
+            maxLines = 4
+            isSaveEnabled = false
+            filters = arrayOf(android.text.InputFilter.LengthFilter(401))
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val prompt = show(dialog(title).setView(input)
+            .setNeutralButton("Scan QR") { _, _ -> scan(title, receive) }
+            .setPositiveButton("Use text", null).setNegativeButton("Cancel", null))
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val payload = input.text.toString().trim()
+            if (payload.isEmpty() || payload.length > 400) input.error = "Paste the full pairing text"
+            else { prompt.dismiss(); receive(payload) }
+        }
+    }
+
     private fun scan(title: String, receive: (String) -> Unit) {
         if (host.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             scanAfterPermission = { scan(title, receive) }
@@ -98,21 +117,55 @@ internal class AccessPanel(private val host: MainActivity) {
             setPadding(dp(20), dp(8), dp(20), 0)
             addView(TextView(host).apply { setTextColor(AppAppearance.colors(host).text); this.text = text })
             addView(image, LinearLayout.LayoutParams(-1, -2))
+            addView(Button(host).apply {
+                setText(R.string.copy_pairing_text)
+                setOnClickListener {
+                    host.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Remote Key pairing", payload))
+                    setText(R.string.pairing_text_copied)
+                }
+            })
         }
         show(dialog(title).setView(ScrollView(host).apply { addView(column) })
             .setNegativeButton("Close", null).setPositiveButton(button) { _, _ -> next() })
     }
 
+    // Allow the guest to switch apps to transfer public text. Never retain
+    // owner authorization, a saved key, or a callback across onStop.
+    private val expiry = Handler(Looper.getMainLooper())
+    private var request: GuestPairing? = null
+    private var requestFor: BleDeviceProfile? = null
+    private var expires = 0L
+    fun discardRequest() {
+        expiry.removeCallbacksAndMessages(null)
+        request = null
+        requestFor = null
+    }
     fun join(profile: BleDeviceProfile, save: (String) -> Unit) {
         begin()
-        val pairing = GuestPairing(profile.securityBinding)
-        code("Request press access", "Show this code directly to the owner. After approval, scan the code on their phone.",
-            pairing.request, "Scan approval") {
-            scan("Scan the owner's phone") { response ->
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (requestFor != profile || now >= expires) discardRequest()
+        val pairing = request ?: GuestPairing(profile.securityBinding).also {
+            request = it
+            requestFor = profile
+            expires = now + 180_000
+            expiry.postDelayed({ discardRequest() }, 180_000)
+        }
+        fun valid(): Boolean {
+            if (request === pairing && android.os.SystemClock.elapsedRealtime() < expires) return true
+            message("Request expired. Reopen Join to start again.")
+            return false
+        }
+        code("Request press access", "Compare this code with the owner before approval.\n\n${GuestPairing.fingerprint(pairing.request)}\n\nShow the QR or copy the text. Reopen Join within 3 minutes to finish.",
+            pairing.request, "Enter approval") {
+            if (valid()) receiveCode("Owner approval") { response ->
+                if (!valid()) return@receiveCode
                 val key = runCatching { pairing.accept(response) }.getOrNull()
-                if (key == null) message("The code does not match this request. Start again with the owner.")
+                if (key == null) message("Approval does not match. Reopen Join and check the code with the owner.")
                 else show(dialog("Save press access?").setMessage("Save the approved key for ${profile.displayName} on this phone? No press will be sent.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ -> close(); save(key) })
+                    .setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+                        if (valid()) { discardRequest(); close(); save(key) }
+                    })
             }
         }
     }
@@ -235,20 +288,20 @@ internal class AccessPanel(private val host: MainActivity) {
             val slot = list.freeSlot ?: return directory(list)
             show(dialog("Add press-only access").setItems(arrayOf("Pair an Android phone", "Create a Garmin watch key")) { _, kind ->
                 name("") { label ->
-                    if (kind == 0) scan("Scan the guest's request") { request ->
+                    if (kind == 0) receiveCode("Guest request") { request ->
                         val pairing = runCatching { GuestPairing(profile.securityBinding).approve(request, slot) }.getOrNull()
                         if (pairing == null) message("Invalid request. Check that both phones selected the same controller type.")
-                        else confirm(list, label, pairing.credential, pairing.code)
+                        else confirm(list, label, pairing.credential, pairing.code, GuestPairing.fingerprint(request))
                     } else confirm(list, label, AccessProtocol.credential(slot, DevicePskGenerator.generate()), null)
                 }
             }.setNegativeButton("Back") { _, _ -> directory(list) })
         }
 
-        private fun confirm(list: Directory, label: String, key: String, approval: String?) {
+        private fun confirm(list: Directory, label: String, key: String, approval: String?, fingerprint: String? = null) {
             fun save(op: Int) {
                 submit(Change(op, AccessProtocol.slot(key), list.revision, label, key)) { saved ->
                     val note = if (op == AccessProtocol.INVITE) "Pending approval. " else "Press only. "
-                    if (approval != null) code("Pair $label", note + "Have the guest scan this code now. If pairing is interrupted, revoke the entry and pair again.",
+                    if (approval != null) code("Pair $label", note + "Share this QR or the copied approval text with the guest now. If pairing is interrupted, revoke the entry and pair again.",
                         approval, "Done") { directory(saved) }
                     else show(dialog("Watch key for $label").setMessage(note +
                         "Save this key now and paste it into the matching watch app in Connect IQ. It cannot be shown again.\n\n$key")
@@ -263,7 +316,8 @@ internal class AccessPanel(private val host: MainActivity) {
                         })
                 }
             }
-            show(dialog("Approve $label?").setMessage("This device can press ${profile.displayName}. It cannot change settings or manage other keys. Choose Pending to approve later.")
+            val check = fingerprint?.let { "Compare with the guest in person or by a trusted call. Cancel if different.\n\n$it\n\n" }.orEmpty()
+            show(dialog("Approve $label?").setMessage(check + "This device can press ${profile.displayName}. It cannot change settings or manage other keys. Choose Pending to approve later.")
                 .setPositiveButton("Approve") { _, _ -> save(AccessProtocol.GRANT) }
                 .setNeutralButton("Pending") { _, _ -> save(AccessProtocol.INVITE) }
                 .setNegativeButton("Cancel") { _, _ -> directory(list) })
