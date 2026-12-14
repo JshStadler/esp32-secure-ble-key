@@ -307,6 +307,7 @@ typedef struct {
     uint8_t  auth_failures;
     char     status[PSK2_RECEIPT_SIZE];
     uint16_t status_length;
+    bool status_subscribed;
     int64_t  last_activity_at;  /* milliseconds from now_ms() */
 } client_state_t;
 
@@ -314,7 +315,7 @@ static client_state_t clients[MAX_CONNECTIONS];
 static struct ble_npl_event receipt_button_event;
 static void receipt_button_complete(struct ble_npl_event *event);
 
-/* Split command buffer for low-MTU clients (Garmin watches) */
+/* Split command buffer for low-MTU clients */
 typedef struct {
     bool     has_part1;
     uint8_t  cmd_type;
@@ -728,6 +729,7 @@ static void set_status(uint16_t conn_handle, const char *msg) {
     strncpy(status_str, msg, sizeof(clients[slot].status) - 1);
     status_str[sizeof(clients[slot].status) - 1] = '\0';
     clients[slot].status_length = strlen(status_str);
+    if (!clients[slot].status_subscribed) return;
 
     /* A command result belongs only to its initiating client. Broadcasting it
      * makes another connected phone/watch report a command it did not send. */
@@ -748,7 +750,8 @@ static void set_auth_result(uint16_t conn_handle, const uint8_t reply[19]) {
     if (slot < 0) return;
     memcpy(clients[slot].status, reply, 19);
     clients[slot].status_length = 19;
-    ble_gatts_notify_custom(conn_handle, status_val_handle, om_from_buf(reply, 19));
+    if (clients[slot].status_subscribed)
+        ble_gatts_notify_custom(conn_handle, status_val_handle, om_from_buf(reply, 19));
 }
 
 static void set_ota_status(uint16_t conn_handle, const char *msg) {
@@ -929,14 +932,17 @@ static bool start_pulse(void *principal) {
     return true;
 }
 
-static void process_command(uint16_t handle, const uint8_t request[33]) {
+static void process_command(uint16_t handle, const uint8_t *wire, size_t len) {
     int slot = ensure_client_slot(handle);
     if (slot < 0 || clients[slot].closing || clients[slot].auth_failures >= 5) return;
     uint8_t nonce[16], reply[19];
     memcpy(nonce, clients[slot].nonce, sizeof(nonce));
+    uint8_t request[33] = {0};
+    bool decoded = key_unpack(request, wire, len, clients[slot].authenticated,
+                              clients[slot].principal, nonce, &rk_history, now_ms());
     uint8_t principal = request[1];
     const char *key = rk_select(&rk_db, current_psk, principal);
-    bool valid = (!clients[slot].authenticated || clients[slot].principal == principal) &&
+    bool valid = decoded && (!clients[slot].authenticated || clients[slot].principal == principal) &&
         key && key_verify(compute_hmac, key, COMMAND_DEVICE_BINDING, request, nonce);
     if (!valid) {
         generate_nonce_for_slot(slot, false);
@@ -1021,7 +1027,7 @@ static int chr_access_status(uint16_t conn_handle, uint16_t attr_handle,
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-/* Command characteristic: write with full 33-byte payload (op + ID + tag) */
+/* Compact watch frames and full Android commands use the same handler. */
 static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -1032,17 +1038,10 @@ static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
     LOG_I(TAG, "Command write handle=%d len=%d", conn_handle, len);
     uint8_t request[33];
     invalidate_split_cmd_for(conn_handle);
-    if (len == 18) {
-        uint8_t wire[18];
-        int slot = ensure_client_slot(conn_handle);
-        if (slot < 0 || clients[slot].closing || os_mbuf_copydata(ctxt->om, 0, len, wire) != 0 ||
-            !key_expand_press(request, wire, clients[slot].authenticated,
-                              clients[slot].principal, clients[slot].nonce))
-            return BLE_ATT_ERR_UNLIKELY;
-    } else if (len != sizeof(request) || os_mbuf_copydata(ctxt->om, 0, len, request) != 0) {
+    if ((len != 18 && len != 20 && len != sizeof(request)) ||
+        os_mbuf_copydata(ctxt->om, 0, len, request) != 0)
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-    }
-    process_command(conn_handle, request);
+    process_command(conn_handle, request, len);
     return 0;
 }
 
@@ -1137,7 +1136,7 @@ static int chr_access_command_pt2(uint16_t conn_handle, uint16_t attr_handle,
     request[0] = split_cmd->cmd_type;
     memcpy(request + 1, split_cmd->request_id, 16);
     memcpy(request + 17, buf, 16);
-    process_command(conn_handle, request);
+    process_command(conn_handle, request, sizeof(request));
     return 0;
 }
 
@@ -1722,11 +1721,14 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg) {
               event->conn_update.conn_handle, event->conn_update.status);
         break;
 
-    case BLE_GAP_EVENT_SUBSCRIBE:
+    case BLE_GAP_EVENT_SUBSCRIBE: {
         LOG_I(TAG, "Subscribe: conn_handle=%d, attr_handle=%d",
               event->subscribe.conn_handle, event->subscribe.attr_handle);
-        ensure_client_slot(event->subscribe.conn_handle);
+        int slot = ensure_client_slot(event->subscribe.conn_handle);
+        if (slot >= 0 && event->subscribe.attr_handle == status_val_handle)
+            clients[slot].status_subscribed = event->subscribe.cur_notify;
         break;
+    }
 
     default:
         break;

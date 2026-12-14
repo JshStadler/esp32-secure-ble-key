@@ -1,4 +1,4 @@
-# ESPHome Gate BLE API 3.2
+# ESPHome Gate BLE API 3.3
 
 Use the [matched clients](../UPGRADE_V3.md) with this configuration. Full and
 split writes share a single command handler. Each key slot has its own
@@ -6,7 +6,7 @@ receipt identity. Duplicate IDs and result queries do not trigger the relay
 or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
 
 - The BLE server permits five simultaneous clients, with independent challenge,
-  status, and Garmin split-write state for each connection.
+  status, and low-MTU split-write state for each connection.
 - The private owner PSK is the `ble_psk` secret. Keep it separate from
   your native API, Wi-Fi and Car credentials. Retire old shared secrets.
   The previous `ble_psk2` and static guest slots no longer grant access.
@@ -27,7 +27,7 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.2.0-access` and
+After boot, logs must show `gate-ble-v3.3.0-watch` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
@@ -75,7 +75,7 @@ connections and verified presses using the app diagnostics.
 ## Home Assistant access management
 
 Use an HTTPS Home Assistant installation with support for ESPHome action
-responses. Install the 3.2 gate firmware first. The card needs no Home
+responses. Install the 3.3 gate firmware first. The card needs no Home
 Assistant backend integration or stored owner key.
 
 1. Copy [remote-key-access.js](remote-key-access.js) to

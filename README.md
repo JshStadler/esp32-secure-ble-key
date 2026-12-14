@@ -1,15 +1,15 @@
-# Remote Key 3.2
+# Remote Key 3.3
 
 Remote Key lets a phone or watch press a physical remote button over Bluetooth
 Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
 controls a Centurion gate and reports its controller state. Both work locally
 without a cloud account. The car project does not control ignition.
 
-**Upgrade the firmware before replacing your apps.** Use 3.2 watch apps with 3.2 controllers.
+**Upgrade the firmware before replacing your apps.** Use 3.3 watch apps with 3.3 controllers.
 Android stays on 3.1.1. See the [installation and test guide](UPGRADE_V3.md)
 for the order of operations, USB recovery, and first-time key setup.
 
-## What changes in 3.2
+## What changes in 3.3
 
 - One private owner PSK per controller restores access on a replacement phone.
   **Manage access** issues up to 16 independent, named press-only credentials.
@@ -23,8 +23,11 @@ for the order of operations, USB recovery, and first-time key setup.
 - [Home Assistant](ESPHome_Gate_Firmware/README.md#home-assistant-access-management)
   manages named gate devices and generates press-only keys. The owner unlocks
   the card locally. Service events contain no plaintext credentials.
-- A ready Garmin press takes one 18-byte write. Authentication and receipt
-  recovery retain both writes and the full 128-bit authentication tags.
+- Each Garmin command fits in one BLE write. Setup and recovery each use
+  20 bytes. A ready press uses 18. Both watch apps read the signed receipt
+  directly. Setup uses a 96-bit watch proof and a 56-bit client challenge.
+  Presses, queries and all replies retain 128-bit tags. See the
+  [wire format](PROTOCOL.md#one-write-garmin-frames).
 - Power, advertising and scanning settings are unchanged. Compare timings
   and energy on hardware before drawing conclusions about speed or battery life.
 
@@ -39,7 +42,7 @@ See the [3.1.1 review and remaining hardware checks](REVIEW_3_1_1.md).
   unknown result. If the link breaks it can check the original transaction
   without sending a second press. Both firmware targets run the same code.
 - Car and Gate authenticate both sides of the exchange. The request still
-  fits a single write at MTU 36 or two writes at MTU 23. Acknowledgements fit
+  from Android fits one write at MTU 36 or two at MTU 23. Acknowledgements fit
   the smallest supported MTU.
 - The Garmin apps share one view and BLE state machine. SELECT queues or
   cancels a press. The display distinguishes sending from checking a result.

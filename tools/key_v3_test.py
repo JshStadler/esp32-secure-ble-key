@@ -12,8 +12,12 @@ def array(data):
 
 def vectors():
     for binding in (b"car-main", b"gate-main"):
-        for op, result in ((49, 6), (50, 2), (50, 3), (50, 5), (51, 2), (51, 0)):
+        for op, result in ((49, 6), (50, 2), (50, 3), (50, 5), (51, 2), (51, 0), (53, 6)):
             request_id = bytes([7, *range(17, 32)]) if op == 50 else bytes(range(16))
+            if op == 53:
+                request_id = bytes([16, *range(1, 8)]) + bytes(8)
+            if op == 51 and result == 2:
+                request_id = bytes([7, *range(17, 32)])
             prefix = bytes([op]) + request_id
             body = b"\0" + binding + b"\0" + bytes([op]) + request_id + bytes(range(16, 32))
             request = b"BLEKEY-V3" + body

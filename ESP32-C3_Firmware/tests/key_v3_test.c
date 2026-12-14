@@ -37,6 +37,63 @@ int main(void) {
         assert(!memcmp(next, v->reply_mac+16, 16));
         assert(!key_verify(mac, key, v->binding, v->packet, next));
         assert(!memcmp(reply, v->reply, sizeof(reply)));
+        key_history_t db = {0};
+        if (v->packet[0] == KEY_WATCH_PROVE) {
+            // The highest guest slot must not wrap to owner. Setup is
+            // domain separated from full PROVE and every actuating command.
+            uint8_t wire[20] = {0xaf,1,2,3,4,5,6,7};
+            memcpy(wire+8, v->packet+17, 12);
+            assert(!key_unpack(packet, v->packet, 33, false, 0, nonce, &db, 0));
+            assert(key_unpack(packet, wire, 20, false, 0, nonce, &db, 0));
+            assert(packet[1] == 16 && !memcmp(packet, v->packet, 29));
+            assert(key_verify(mac, key, v->binding, packet, nonce));
+            assert(!key_verify(mac, key, v->binding, packet, next));
+            assert(key_execute(&db, 0, 16, packet, pulse, packet) == KEY_PROVED);
+            assert(!calls && !key_history_active(&db, 0));
+            assert(key_reply(mac, key, v->binding, packet, nonce, KEY_PROVED, reply, next));
+            assert(!memcmp(reply, v->reply, 19));
+            packet[0] = KEY_PRESS;
+            assert(!key_verify(mac, key, v->binding, packet, nonce));
+            for (int n = 0; n < 20; n++) {
+                wire[n] ^= 1;
+                assert(!key_unpack(packet, wire, 20, false, 0, nonce, &db, 0) ||
+                       !key_verify(mac, key, v->binding, packet, nonce));
+                wire[n] ^= 1;
+            }
+            for (int len = 0; len < 20; ++len)
+                assert(!key_unpack(packet, wire, len, false, 0, nonce, &db, 0));
+        } else {
+            assert(key_unpack(packet, v->packet, 33, false, 0, nonce, &db, 0));
+            assert(!memcmp(packet, v->packet, 33));
+        }
+        if (v->packet[0] == KEY_QUERY && v->result == KEY_ACCEPTED) {
+            uint8_t wire[20] = {0xb6};
+            memcpy(wire+1, v->packet+2+nonce[0]%13, 3);
+            memcpy(wire+4, v->packet+17, 16);
+            assert(!key_unpack(packet, wire, 20, false, 0, nonce, &db, 0));
+            packet[0] = KEY_PRESS;
+            memcpy(packet+1, v->packet+1, 16);
+            assert(key_execute(&db, 0, 7, packet, pulse, packet) == KEY_ACCEPTED);
+            assert(key_unpack(packet, wire, 20, false, 0, nonce, &db, 1));
+            assert(!memcmp(packet, v->packet, 33));
+            assert(key_verify(mac, key, v->binding, packet, nonce));
+            assert(!key_verify(mac, key, v->binding, packet, next));
+            assert(key_execute(&db, 1, 7, packet, pulse, packet) == KEY_ACCEPTED);
+            assert(calls == 1);
+            calls = 0;
+            for (int n = 0; n < 20; ++n) {
+                wire[n] ^= 1;
+                assert(!key_unpack(packet, wire, 20, false, 0, nonce, &db, 1) ||
+                       !key_verify(mac, key, v->binding, packet, nonce));
+                wire[n] ^= 1;
+            }
+            assert(!key_unpack(packet, wire, 20, false, 0, nonce, &db, KEY_TTL_MS));
+            db.records[1] = db.records[0];
+            db.records[1].id[1] ^= 1;
+            assert(!key_unpack(packet, wire, 20, false, 0, nonce, &db, 2));
+            key_forget(&db, 7);
+            assert(!key_unpack(packet, wire, 20, false, 0, nonce, &db, 3));
+        }
         if (v->packet[0] == KEY_PRESS) {
             uint8_t wire[18] = { KEY_COMPACT_PRESS, 7 };
             memcpy(wire+2, v->packet+17, 16);
@@ -45,7 +102,7 @@ int main(void) {
             wire[1] = 0;
             assert(!key_expand_press(packet, wire, true, 0, nonce));
             wire[1] = 7;
-            assert(key_expand_press(packet, wire, true, 7, nonce));
+            assert(key_unpack(packet, wire, 18, true, 7, nonce, &db, 0));
             assert(!memcmp(packet, v->packet, 33));
             assert(key_verify(mac, key, v->binding, packet, nonce));
             key_history_t receipts = {0};
@@ -63,7 +120,7 @@ int main(void) {
                 wire[n] ^= 1;
             }
         }
-        for (int n = 0; n < 33; ++n) {
+        for (int n = 0; n < (v->packet[0] == KEY_WATCH_PROVE ? 29 : 33); ++n) {
             memcpy(packet, v->packet, 33);
             packet[n] ^= 1;
             assert(!key_verify(mac, key, v->binding, packet, nonce));

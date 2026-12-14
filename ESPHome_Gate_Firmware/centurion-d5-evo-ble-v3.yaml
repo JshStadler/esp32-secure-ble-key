@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.2.0-access"
+  gate_ble_build: "gate-ble-v3.3.0-watch"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -45,7 +45,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.2.0,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.3.0,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -93,7 +93,7 @@ esphome:
             id(gate_ble_device_state).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
                 if (id(gate_ble_conn_ids)[slot] != conn_id) continue;
-                if (!id(gate_ble_authenticated)[slot] || id(gate_ble_closing)[slot]) {
+                if (!id(gate_ble_authenticated)[slot] || id(gate_watch_setup)[slot] || id(gate_ble_closing)[slot]) {
                   id(gate_ble_device_state).set_value("ERR:AUTH_REQUIRED");
                   return;
                 }
@@ -262,6 +262,10 @@ globals:
     type: 'std::array<std::string, 5>'
     restore_value: false
     initial_value: '{"READY", "READY", "READY", "READY", "READY"}'
+  - id: gate_watch_setup
+    type: 'std::array<bool, 5>'
+    restore_value: false
+    initial_value: '{false, false, false, false, false}'
   - id: gate_ble_authenticated
     type: 'std::array<bool, 5>'
     restore_value: false
@@ -331,7 +335,7 @@ globals:
     restore_value: false
     initial_value: '0.0'
 
-# Five connections each receive independent nonce, status, and Garmin split-write
+# Five connections each receive independent nonce, status, and low-MTU split-write
 # state. Challenge/status are read per connection rather than broadcast.
 esp32_ble:
   id: gate_ble_stack
@@ -487,17 +491,10 @@ esp32_ble_server:
                   }
 
                   id(gate_ble_split_pending)[slot] = false;
-                  if (x.size() == 18) {
-                    std::vector<uint8_t> packet(33);
-                    if (!key_expand_press(packet.data(), x.data(), id(gate_ble_authenticated)[slot],
-                                          id(gate_principal)[slot], id(gate_ble_nonces)[slot].data())) {
-                      id(gate_ble_statuses)[slot] = "ERR:AUTH";
-                      return;
-                    }
-                    id(gate_transaction).execute(slot, packet);
+                  if (x.size() != 18 && x.size() != 20 && x.size() != 33) {
+                    id(gate_ble_statuses)[slot] = "ERR:LENGTH";
                     return;
                   }
-                  if (x.size() != 33) { id(gate_ble_statuses)[slot] = "ERR:LENGTH"; return; }
                   id(gate_transaction).execute(slot, x);
 
         # Low MTU transport, part 1 carries the op and request ID.
@@ -508,7 +505,7 @@ esp32_ble_server:
           on_write:
             then:
               - lambda: |-
-                  ESP_LOGI("gate_ble", "Garmin part 1 from client %u (%u bytes)",
+                  ESP_LOGI("gate_ble", "Split part 1 from client %u (%u bytes)",
                            static_cast<unsigned>(id), static_cast<unsigned>(x.size()));
                   int slot = -1;
                   for (size_t i = 0; i < id(gate_ble_conn_ids).size(); ++i) {
@@ -519,7 +516,7 @@ esp32_ble_server:
                   }
                   if (slot < 0 || id(gate_ble_closing)[slot]) return;
                   if (x.size() != 17) {
-                    ESP_LOGW("gate_ble", "Garmin part 1 rejected: expected 17 bytes, received %u",
+                    ESP_LOGW("gate_ble", "Split part 1 rejected: expected 17 bytes, received %u",
                              static_cast<unsigned>(x.size()));
                     id(gate_ble_split_pending)[slot] = false;
                     id(gate_ble_statuses)[slot] = "ERR:PT1_LEN";
@@ -529,10 +526,10 @@ esp32_ble_server:
                   std::copy_n(x.begin() + 1, 16, id(gate_ble_request_id)[slot].begin());
                   id(gate_ble_split_started_ms)[slot] = millis();
                   id(gate_ble_split_pending)[slot] = true;
-                  ESP_LOGD("gate_ble", "Garmin part 1 accepted for command 0x%02X",
+                  ESP_LOGD("gate_ble", "Split part 1 accepted for command 0x%02X",
                            static_cast<unsigned>(id(gate_ble_split_command)[slot]));
 
-        # Garmin path part 2: 16-byte tag.
+        # Split path part 2: 16-byte tag.
         - id: gate_ble_command_part2
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567896
           write: true
@@ -540,7 +537,7 @@ esp32_ble_server:
           on_write:
             then:
               - lambda: |-
-                  ESP_LOGI("gate_ble", "Garmin part 2 from client %u (%u bytes)",
+                  ESP_LOGI("gate_ble", "Split part 2 from client %u (%u bytes)",
                            static_cast<unsigned>(id), static_cast<unsigned>(x.size()));
                   int slot = -1;
                   for (size_t i = 0; i < id(gate_ble_conn_ids).size(); ++i) {
@@ -551,19 +548,19 @@ esp32_ble_server:
                   }
                   if (slot < 0 || id(gate_ble_closing)[slot]) return;
                   if (x.size() != 16) {
-                    ESP_LOGW("gate_ble", "Garmin part 2 rejected: expected 16 bytes, received %u",
+                    ESP_LOGW("gate_ble", "Split part 2 rejected: expected 16 bytes, received %u",
                              static_cast<unsigned>(x.size()));
                     id(gate_ble_split_pending)[slot] = false;
                     id(gate_ble_statuses)[slot] = "ERR:PT2_LEN";
                     return;
                   }
                   if (!id(gate_ble_split_pending)[slot]) {
-                    ESP_LOGW("gate_ble", "Garmin part 2 rejected: no pending part 1");
+                    ESP_LOGW("gate_ble", "Split part 2 rejected: no pending part 1");
                     id(gate_ble_statuses)[slot] = "ERR:NO_PT1";
                     return;
                   }
                   if (millis() - id(gate_ble_split_started_ms)[slot] > 5000) {
-                    ESP_LOGW("gate_ble", "Garmin part 2 rejected: part 1 timed out");
+                    ESP_LOGW("gate_ble", "Split part 2 rejected: part 1 timed out");
                     id(gate_ble_split_pending)[slot] = false;
                     id(gate_ble_statuses)[slot] = "ERR:TIMEOUT";
                     return;
@@ -715,16 +712,20 @@ script:
     mode: single
     parameters:
       slot: int
-      packet: uint8_t[]
+      wire: uint8_t[]
     then:
       - lambda: |-
-          if (packet.size() != 33 || slot < 0 || slot >= 5 || id(gate_ble_closing)[slot]) return;
+          if (slot < 0 || slot >= 5 || id(gate_ble_closing)[slot]) return;
           auto &status = id(gate_ble_statuses)[slot];
           auto &current = id(gate_ble_nonces)[slot];
           const auto nonce = current;
+          std::array<uint8_t,33> packet{};
+          const bool decoded=key_unpack(packet.data(),wire.data(),wire.size(),
+              id(gate_ble_authenticated)[slot],id(gate_principal)[slot],nonce.data(),
+              &rk_history,esp_timer_get_time()/1000);
           const uint8_t matched = packet[1];
           const char *key = rk_select(&rk_db,R"owner(${gate_owner})owner",matched);
-          if (!key || (id(gate_ble_authenticated)[slot] && id(gate_principal)[slot]!=matched) ||
+          if (!decoded || !key || (id(gate_ble_authenticated)[slot] && id(gate_principal)[slot]!=matched) ||
               !key_verify(gate_mac,key,"gate-main",packet.data(),nonce.data())) {
             esp_fill_random(current.data(),16);
             status = "ERR:AUTH";
@@ -735,6 +736,7 @@ script:
             }
             return;
           }
+          id(gate_watch_setup)[slot] = packet[0] == KEY_WATCH_PROVE;
           id(gate_principal)[slot] = matched;
           id(gate_ble_authenticated)[slot] = true;
           id(gate_ble_auth_failures)[slot] = 0;

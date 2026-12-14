@@ -1,4 +1,4 @@
-# Install Remote Key 3.2
+# Install Remote Key 3.3
 
 **Update the controllers first, then the phone and watch.** Version 3 changes
 the BLE commands on both ends. Plan for an interruption while the versions
@@ -6,8 +6,8 @@ differ. Keep a working physical remote and a copy of each device key available.
 Finish any pending car key change before upgrading. Keep your old firmware
 and clients together in case you need to revert.
 
-Use 3.2 controllers with the 3.2 Garmin apps. An older 3.1 controller
-may show Ready but cannot accept the compact watch press. Android remains
+Use 3.3 controllers with the 3.3 Garmin apps. Older controller firmware
+cannot complete the one-write watch setup. Android remains
 at 3.1.1. Existing 3.1 named credentials survive normal firmware upgrades.
 
 **Check who knows the old secret before upgrading.** The car's saved PSK
@@ -28,7 +28,7 @@ are supplied.
 
 For a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
 the same firmware signing key, use the **existing** Android app's local
-firmware picker. Select `Car/BLE-Car-Key-v3.2.0-signed-ota.bin` only. Keep
+firmware picker. Select `Car/BLE-Car-Key-v3.3.0-signed-ota.bin` only. Keep
 power stable throughout the transfer and for at least two minutes after
 restart. The old app will lose authentication once the new image starts.
 Use the new app in step 3 to verify the running version before retrying.
@@ -59,7 +59,7 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.2.0-access` after restart. The gate must be compiled locally
+`gate-ble-v3.3.0-watch` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone
@@ -71,7 +71,7 @@ ESPHome device for Gate. Check the selected device and key for each card.
 Saving a key and authenticating a device do not press the remote.
 
 Open the car's device settings and refresh device health. Confirm firmware
-`3.2.0` and **Validated** after OTA startup. A first USB flash may show **Initial / USB installation**. If the bootloader reverted to an
+`3.3.0` and **Validated** after OTA startup. A first USB flash may show **Initial / USB installation**. If the bootloader reverted to an
 earlier version, use USB recovery or a compatible old client. Check that the
 gate card shows the expected controller state.
 

@@ -6,7 +6,8 @@
 
 /* Shared by ESP-IDF and ESPHome. All mutations run on the BLE handler's
  * serialized context. Request = op | id[16] | tag[16]. */
-enum { KEY_PROVE = 0x31, KEY_PRESS = 0x32, KEY_QUERY = 0x33, KEY_COMPACT_PRESS = 0x34, KEY_REPLY = 0xd3 };
+enum { KEY_PROVE = 0x31, KEY_PRESS = 0x32, KEY_QUERY = 0x33, KEY_COMPACT_PRESS = 0x34,
+       KEY_WATCH_PROVE = 0x35, KEY_REPLY = 0xd3 };
 enum { KEY_UNKNOWN = 0, KEY_ACCEPTED = 2, KEY_BUSY = 3, KEY_FULL = 5, KEY_PROVED = 6 };
 enum { KEY_SLOTS = 64, KEY_TTL_MS = 30000 };
 
@@ -29,6 +30,45 @@ static inline bool key_expand_press(uint8_t out[33], const uint8_t wire[18],
     return true;
 }
 
+// Decode only guest frames. A receipt hint selects a candidate, never
+// authorizes it. Require its entire ID and full MAC before returning a result.
+static inline bool key_unpack(uint8_t out[33], const uint8_t *wire, size_t len,
+                              bool authenticated, uint8_t principal, const uint8_t nonce[16],
+                              const key_history_t *history, int64_t now) {
+    if (len == 33) {
+        if (wire[0] < KEY_PROVE || wire[0] > KEY_QUERY) return false;
+        memcpy(out, wire, 33);
+        return true;
+    }
+    if (len == 18) return key_expand_press(out, wire, authenticated, principal, nonce);
+    if (len != 20) return false;
+    uint8_t guest = (wire[0] & 15) + 1;
+    if ((wire[0] & 0xf0) == 0xa0) {
+        memset(out, 0, 33);
+        out[0] = KEY_WATCH_PROVE;
+        out[1] = guest;
+        memcpy(out + 2, wire + 1, 7);
+        memcpy(out + 17, wire + 8, 12);
+        return true;
+    }
+    if ((wire[0] & 0xf0) != 0xb0) return false;
+    // Vary the hint on reconnect so a collision need not persist.
+    const size_t offset = 1 + nonce[0] % 13;
+    const key_record_t *match = NULL;
+    for (int i = 0; i < KEY_SLOTS; i++) {
+        const key_record_t *r = &history->records[i];
+        if (!r->result || r->principal != guest || now - r->created_ms >= KEY_TTL_MS ||
+            memcmp(r->id + offset, wire + 1, 3)) continue;
+        if (match) return false;
+        match = r;
+    }
+    if (!match) return false;
+    out[0] = KEY_QUERY;
+    memcpy(out + 1, match->id, 16);
+    memcpy(out + 17, wire + 4, 16);
+    return true;
+}
+
 static inline bool key_tag(key_mac_t mac, const char *key, const char *binding,
                            const uint8_t request[33], const uint8_t nonce[16],
                            bool reply, uint8_t result, uint8_t tag[32]) {
@@ -47,9 +87,11 @@ static inline bool key_tag(key_mac_t mac, const char *key, const char *binding,
 static inline bool key_verify(key_mac_t mac, const char *key, const char *binding,
                               const uint8_t request[33], const uint8_t nonce[16]) {
     uint8_t expected[32], diff = 0;
-    if (request[0] < KEY_PROVE || request[0] > KEY_QUERY ||
+    const bool setup = request[0] == KEY_WATCH_PROVE;
+    if ((setup ? (!request[1] || request[1] > 16) : (request[0] < KEY_PROVE || request[0] > KEY_QUERY)) ||
         !key_tag(mac, key, binding, request, nonce, false, 0, expected)) return false;
-    for (int i = 0; i < 16; ++i) diff |= expected[i] ^ request[17 + i];
+    // The shorter proof belongs exclusively to the non-actuating opcode.
+    for (int i = 0; i < (setup ? 12 : 16); ++i) diff |= expected[i] ^ request[17 + i];
     return diff == 0;
 }
 
@@ -84,7 +126,7 @@ static inline bool key_history_active(const key_history_t *history, int64_t now)
 typedef bool (*key_action_t)(void *);
 static inline uint8_t key_execute(key_history_t *history, int64_t now, uint8_t principal,
                                   const uint8_t request[33], key_action_t action, void *context) {
-    if (request[0] == KEY_PROVE) return KEY_PROVED;
+    if (request[0] == KEY_PROVE || request[0] == KEY_WATCH_PROVE) return KEY_PROVED;
     key_record_t *free_record = NULL;
     for (int i = 0; i < KEY_SLOTS; ++i) {
         key_record_t *r = &history->records[i];

@@ -1,6 +1,6 @@
 # Secure BLE Key protocol
 
-## API 3.2
+## API 3.3
 
 Car and Gate run the same transaction engine in
 [key_v3.h](ESPHome_Gate_Firmware/key_v3.h). Version 3 replaces API 2 commands,
@@ -16,43 +16,57 @@ installations sharing a key.
 The final byte identifies a characteristic within either service. On a new
 connection Android reads `97`, a fresh 16-byte challenge followed by the ASCII
 identity with `key3` and `access1`. Garmin reads the same initial challenge
-directly from `91`. Both send the same PROVE command before an ordinary
-press. A reconnect recovering a press sends QUERY first. The controller
-selects the credential by the first byte of the ID, then verifies its MAC.
+directly from `91`. A reconnect recovering a press sends QUERY first.
 Slot 0 uses the owner PSK. Slots 1–16 select one active guest credential
-in constant time. The remaining 15 ID bytes are independently random for
-PROVE and ordinary full-size PRESS. A QUERY reuses the entire original press ID.
+in constant time. Watch frames cannot address the owner.
 
-Write to `92` with MTU ≥ 36. With MTU 23 send 17 bytes to `95` followed by
-16 to `96` within five seconds on the same connection. Read `93` for Gate
-or subscribe to `93` on Car. Both clients can fall back to a retained Car result
-if the notification is lost. A write callback cannot confirm the result.
+Android uses the 33-byte canonical request below. Its PROVE and PRESS IDs
+are a slot byte and 15 independent random bytes. Write to `92` with MTU ≥ 36.
+With MTU 23 send 17 bytes to `95` followed by 16 to `96` within five seconds on
+the same connection. Android reads `93` for Gate or subscribes to `93` on Car.
+A write callback cannot confirm the result.
 
-### Compact Garmin PRESS
+### One-write Garmin frames
 
-On a verified guest link the watch writes 18 bytes to `92` with response.
-Wire byte `34` (hex) identifies a compact PRESS, followed by the guest slot
-and the regular 16-byte request tag. Both ends reconstruct the ID as the
-slot followed by bytes 1–15 of the current ACK-derived challenge. They
-authenticate the canonical opcode `32`, that ID and the complete 16-byte
-challenge exactly as below. The ordinary PRESS receipt and replay checks
-apply. A compact write cannot establish a session or switch principals.
-The watch saves the reconstructed ID before transmitting. On a lost
-receipt, QUERY sends that original ID over the new connection.
+Both watches write once to `92` with response, then read the retained
+19-byte receipt on `93`. They need no notification descriptor writes.
+Each step is a separate command. A cold tap requires setup and then PRESS.
+The short proof cannot authorize a press, manage credentials or read gate
+telemetry. The PSK never travels over BLE.
 
-PROVE and recovery QUERY on Garmin still use two writes. The independent
-client randomness in PROVE prevents a fake peripheral from replaying an
-old challenge and its captured proof to the watch. The 20-byte Garmin
-write limit cannot hold both the independent ID and full tag.
+| Command | Bytes on the wire | Canonical input for HMAC |
+|---|---|---|
+| Setup | `A0 OR (slot-1)`, 7 random bytes, 12 tag bytes | Op `35`, ID = slot + the 7 random bytes + 8 zero bytes |
+| PRESS | `34`, slot, 16 tag bytes | Op `32`, ID = slot + bytes 1–15 of the current verified ACK-derived challenge |
+| QUERY | `B0 OR (slot-1)`, 3 hint bytes, 16 tag bytes | Op `33`, entire original 16-byte PRESS ID |
+
+The 20-byte setup reserves 56 bits for a fresh independent client challenge
+and 96 bits for the watch proof. This reduces the margins for spoofing setup
+compared with the 120-bit random ID and 128-bit request tag in the full
+protocol. A fake controller replaying one old exchange would need the watch
+to repeat its client challenge for that exchange. The controller still
+generates a fresh 128-bit challenge, verifies a full 128-bit tag before
+each press and authenticates every reply with 128 bits. A compact PRESS
+requires a verified guest link for that exact slot. No setup frame can
+trigger hardware. The signed opcode separates setup from other commands.
+
+The watch saves the reconstructed PRESS ID before transmitting. For QUERY
+on a fresh connection it sends three bytes of the ID starting at zero-based
+offset `1 + (challenge[0] % 13)`. The controller requires one live match
+for that slot, then verifies the MAC over the entire ID and new challenge.
+Missing, expired or ambiguous hints fail closed. A reconnect may change
+the hint offset. Failed recovery leaves the result uncertain and never
+causes an automatic PRESS retry.
 
 ### Wire format
 
 All fields below are raw bytes. Op and result are one byte each. Literal
 strings use ASCII, keys use UTF-8 without a terminator, and 00 denotes a
-single zero byte. The tag is the first 16 bytes of HMAC-SHA256 with the PSK.
+single zero byte. Use the first 16 bytes of HMAC-SHA256 with the PSK,
+except for the watch setup request which sends the first 12 bytes.
 
 ```text
-op       = 31 PROVE | 32 PRESS | 33 QUERY                 (hex)
+op       = 31 PROVE | 32 PRESS | 33 QUERY | 35 WATCH_PROVE (hex)
 body     = 00 || binding || 00 || op || id[16] || nonce[16]
 request  = op || id[16] || tag("BLEKEY-V3" || body)
 reply    = D3 || op || result || tag("BLEKEY-V3-ACK" || body || result)
@@ -64,7 +78,7 @@ reply    = D3 || op || result || tag("BLEKEY-V3-ACK" || body || result)
 | 2 | Accepted by the remote output handler |
 | 3 | Busy, no new press accepted |
 | 5 | All receipt slots occupied, no press accepted |
-| 6 | Device proof verified for this PROVE request |
+| 6 | Device proof verified for this setup request |
 
 The controller and client compute the full 32-byte HMAC for the reply.
 Bytes 0–15 authenticate the reply. Bytes 16–31 become the next single-use
@@ -135,7 +149,8 @@ A copied credential authorizes its holder until suspended or revoked.
   result. Neither duplicate requests nor queries extend the lifetime. A
   full table refuses additional presses without evicting live records.
   Both controllers scope records to the authenticated slot and clear its records on revocation.
-- Android and Garmin read the retained car result after 900 ms if the\n  notification is missing. After
+- Garmin reads the retained result immediately. Android reads the retained
+  car result after 900 ms if the notification is missing. After
   link loss Android and Garmin retain the request ID and send only QUERY with
   a fresh challenge. The confirmation window lasts 18 seconds from dispatch.
   Expiry, process death or a device reset can leave a press unconfirmed.
