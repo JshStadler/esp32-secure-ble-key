@@ -30,3 +30,10 @@ assert "BLE_ADDR_TYPE_PUBLIC" in tracker and "active: false" in tracker
 assert "continuous: false" in tracker and "on_scan_end:" in tracker
 assert "button_" not in tracker and "relay_" not in tracker
 print("Passive presence filter matches the public car advertisement")
+
+# Run this helper before compiling gate_access_test.cpp. Substitute only
+# the synthetic owner fixture, leaving the action itself intact.
+action = source.split("    - action: remote_access", 1)[1].split("\nota:", 1)[0]
+body = action.split("data: !lambda |-\n", 1)[1]
+assert body.count("${gate_owner}") == 1
+Path("gate_access_under_test.inc").write_text(textwrap.dedent(body).replace("${gate_owner}", "owner-test"))

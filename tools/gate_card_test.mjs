@@ -1,4 +1,6 @@
 // Exercise the shipped Web Crypto client against an independent Node peer.
+import {spawn} from "node:child_process";
+import {createInterface} from "node:readline";
 import {strict as assert} from "node:assert";
 import {readFileSync} from "node:fs";
 import {createHmac, createCipheriv, createDecipheriv, randomBytes} from "node:crypto";
@@ -104,3 +106,43 @@ assert(!card.data.credential);
 card.lock();
 assert(!card.card.find("Workshop"));
 console.log("HA controls, admin guard, name validation, confirmation and locking passed");
+
+// Optional host bridge compiles the production ESPHome handler and crypto.
+if (process.argv[2]) {
+  const bridge = spawn(process.argv[2], [], {stdio:["pipe","pipe","inherit"]});
+  const lines = createInterface({input:bridge.stdout})[Symbol.asyncIterator]();
+  let last, count;
+  async function call(packet) {
+    bridge.stdin.write(packet + "\n");
+    const [name, value, n] = (await lines.next()).value.split(" ");
+    count = Number(n);
+    last = packet;
+    return {[name]:value};
+  }
+  try {
+    const key = await ownerKey("owner-test");
+    let r = await exchange(call, key, 0);
+    assert.equal(r.revision, 42);
+    assert.equal(r.entries.length, 0);
+    r = await exchange(call, key, 42, 6, 7, "Test watch");
+    assert.match(r.credential, /^RK07-[a-f0-9]{32}$/);
+    assert.equal(r.entries[0].state, 3);
+    assert.equal((await call(last)).error, "rejected");
+    assert.equal(count, 1);
+    for (const [op, state] of [[4,1], [3,2], [4,1], [2,1], [5,0]]) {
+      assert.equal((await exchange(call, key, 42, op, 7)).result, 1);
+      r = await exchange(call, key, r.revision, op, 7, op === 2 ? "Renamed" : "");
+      assert.equal(r.result, 0);
+      assert.equal(r.entries[0]?.state ?? 0, state);
+      if (op === 2) assert.equal(r.entries[0].name, "Renamed");
+    }
+    assert.equal(count, 6);
+    await assert.rejects(exchange(call, await ownerKey("other"), 0));
+    await assert.rejects(exchange(async packet => {
+      if (packet !== "challenge") await call("wait");
+      return call(packet);
+    }, key, 0));
+    assert.equal(count, 6);
+    console.log("Dashboard and ESPHome action lifecycle, stale revision, replay, expiry and wrong owner passed");
+  } finally { bridge.stdin.end(); }
+}

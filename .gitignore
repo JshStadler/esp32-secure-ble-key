@@ -26,3 +26,4 @@ deployment/
 **/release-builds/
 Native_Android_Application/signing/
 /tools/__pycache__/
+gate_access_under_test.inc
