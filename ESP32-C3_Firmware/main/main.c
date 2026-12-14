@@ -1032,8 +1032,16 @@ static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
     LOG_I(TAG, "Command write handle=%d len=%d", conn_handle, len);
     uint8_t request[33];
     invalidate_split_cmd_for(conn_handle);
-    if (len != sizeof(request) || os_mbuf_copydata(ctxt->om, 0, len, request) != 0)
+    if (len == 18) {
+        uint8_t wire[18];
+        int slot = ensure_client_slot(conn_handle);
+        if (slot < 0 || clients[slot].closing || os_mbuf_copydata(ctxt->om, 0, len, wire) != 0 ||
+            !key_expand_press(request, wire, clients[slot].authenticated,
+                              clients[slot].principal, clients[slot].nonce))
+            return BLE_ATT_ERR_UNLIKELY;
+    } else if (len != sizeof(request) || os_mbuf_copydata(ctxt->om, 0, len, request) != 0) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
     process_command(conn_handle, request);
     return 0;
 }

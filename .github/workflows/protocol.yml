@@ -13,6 +13,7 @@ jobs:
       - run: python -m pip install cryptography==46.0.5 esp-idf-nvs-partition-gen==0.4.0
       - run: python tools/provision_car_test.py
       - run: python tools/psk2_vectors.py
+      - run: node tools/gate_card_test.mjs
       - run: python tools/gate_session_test.py
       - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined ESPHome_Gate_Firmware/tests/car_presence_test.cpp -o /tmp/car-presence-test && /tmp/car-presence-test
       - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I. ESPHome_Gate_Firmware/tests/gate_session_test.cpp -o /tmp/gate-session-test && /tmp/gate-session-test

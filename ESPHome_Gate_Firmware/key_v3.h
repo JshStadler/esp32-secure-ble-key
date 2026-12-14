@@ -6,7 +6,7 @@
 
 /* Shared by ESP-IDF and ESPHome. All mutations run on the BLE handler's
  * serialized context. Request = op | id[16] | tag[16]. */
-enum { KEY_PROVE = 0x31, KEY_PRESS = 0x32, KEY_QUERY = 0x33, KEY_REPLY = 0xd3 };
+enum { KEY_PROVE = 0x31, KEY_PRESS = 0x32, KEY_QUERY = 0x33, KEY_COMPACT_PRESS = 0x34, KEY_REPLY = 0xd3 };
 enum { KEY_UNKNOWN = 0, KEY_ACCEPTED = 2, KEY_BUSY = 3, KEY_FULL = 5, KEY_PROVED = 6 };
 enum { KEY_SLOTS = 64, KEY_TTL_MS = 30000 };
 
@@ -16,6 +16,18 @@ typedef struct {
 } key_record_t;
 typedef struct { key_record_t records[KEY_SLOTS]; } key_history_t;
 typedef bool (*key_mac_t)(const uint8_t *, size_t, const char *, uint8_t *);
+
+// Transport compression only. The canonical PRESS and ACK still authenticate
+// the full 16-byte challenge, request ID, principal and device binding.
+static inline bool key_expand_press(uint8_t out[33], const uint8_t wire[18],
+                                    bool authenticated, uint8_t principal, const uint8_t nonce[16]) {
+    if (!authenticated || !principal || wire[0] != KEY_COMPACT_PRESS || wire[1] != principal) return false;
+    out[0] = KEY_PRESS;
+    out[1] = principal;
+    memcpy(out + 2, nonce + 1, 15);
+    memcpy(out + 17, wire + 2, 16);
+    return true;
+}
 
 static inline bool key_tag(key_mac_t mac, const char *key, const char *binding,
                            const uint8_t request[33], const uint8_t nonce[16],

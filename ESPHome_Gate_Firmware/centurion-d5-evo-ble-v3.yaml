@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.1.4-presence"
+  gate_ble_build: "gate-ble-v3.2.0-access"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -45,7 +45,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.4,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.2.0,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -154,27 +154,53 @@ logger:
 api:
   encryption:
     key: !secret api_key
-  # Trusted HA administrators may manage existing guest slots. No secret
-  # material crosses the native API. Stale revisions cannot edit a reused slot.
+  # The dashboard uses the owner protocol under a separate binding. HA
+  # service events carry only a challenge request or an encrypted envelope.
   actions:
-    - action: manage_remote
+    - action: remote_access
+      supports_response: only
       variables:
-        operation: string
-        slot: int
-        revision: int
-        label: string
+        packet: string
       then:
-        - lambda: |-
-            if (slot < 1 || slot > RK_COUNT || revision < 0 || label.size() > RK_NAME) return;
-            uint8_t op = operation == "approve" && rk_db.entries[slot].state == RK_PENDING ? RK_ENABLE :
-                         operation == "resume" && rk_db.entries[slot].state == RK_PAUSED ? RK_ENABLE :
-                         operation == "suspend" ? RK_SUSPEND : operation == "revoke" ? RK_REVOKE :
-                         operation == "rename" ? RK_RENAME : 255;
-            const auto result=rk_change(&rk_db,op,slot,(uint32_t)revision,label.c_str(),nullptr,rk_store);
-            if (result == RK_OK) id(access_changed).execute(slot);
-            id(gate_access_result).publish_state(result==RK_OK ? "Saved" :
-                result==RK_STALE ? "List changed. Check revision" :
-                result==RK_STORAGE ? "Storage unavailable" : "Invalid request");
+        - api.respond:
+            data: !lambda |-
+              static std::array<uint8_t,16> nonce{};
+              static int64_t expires=0;
+              const int64_t now=esp_timer_get_time()/1000;
+              const auto hex=[](const uint8_t *data, size_t n) {
+                constexpr char digits[]="0123456789abcdef";
+                std::string value;
+                value.reserve(2*n);
+                for (size_t i=0;i<n;i++) {
+                  value+=digits[data[i]>>4];
+                  value+=digits[data[i]&15];
+                }
+                return value;
+              };
+              if (rk_db.storage_error) { root["error"]="storage"; return; }
+              if (packet=="challenge") {
+                esp_fill_random(nonce.data(),nonce.size());
+                expires=now+30000;
+                root["challenge"]=hex(nonce.data(),nonce.size());
+                return;
+              }
+              root["error"]="rejected";
+              if (now>=expires || packet.size()!=2*RK_REQUEST) return;
+              expires=0;
+              uint8_t request[RK_REQUEST]={}, changed=0;
+              for (size_t i=0;i<packet.size();i++) {
+                char c=packet[i];
+                int digit=c>='0' && c<='9' ? c-'0' : c>='a' && c<='f' ? c-'a'+10 : -1;
+                if (digit<0) return;
+                request[i/2]=(request[i/2]<<4)|digit;
+              }
+              std::vector<uint8_t> reply(RK_RESPONSE);
+              bool ok=rk_admin(gate_mac,R"owner(${gate_owner})owner","gate-ha",
+                               nonce.data(),request,now,reply.data(),&changed);
+              if (changed) id(access_changed).execute(changed);
+              if (!ok) return;
+              root.remove("error");
+              root["reply"]=hex(reply.data(),reply.size());
 
 ota:
   - platform: esphome
@@ -444,7 +470,7 @@ esp32_ble_server:
           on_write:
             then:
               - lambda: |-
-                  ESP_LOGW("gate_ble", "BLE EVENT: Android write from client %u (%u bytes)",
+                  ESP_LOGW("gate_ble", "BLE EVENT: Command write from client %u (%u bytes)",
                            static_cast<unsigned>(id), static_cast<unsigned>(x.size()));
 
                   int slot = -1;
@@ -455,12 +481,22 @@ esp32_ble_server:
                     }
                   }
                   if (slot < 0 || id(gate_ble_closing)[slot]) {
-                    ESP_LOGW("gate_ble", "Android write rejected: no session for client %u",
+                    ESP_LOGW("gate_ble", "Command write rejected: no session for client %u",
                              static_cast<unsigned>(id));
                     return;
                   }
 
                   id(gate_ble_split_pending)[slot] = false;
+                  if (x.size() == 18) {
+                    std::vector<uint8_t> packet(33);
+                    if (!key_expand_press(packet.data(), x.data(), id(gate_ble_authenticated)[slot],
+                                          id(gate_principal)[slot], id(gate_ble_nonces)[slot].data())) {
+                      id(gate_ble_statuses)[slot] = "ERR:AUTH";
+                      return;
+                    }
+                    id(gate_transaction).execute(slot, packet);
+                    return;
+                  }
                   if (x.size() != 33) { id(gate_ble_statuses)[slot] = "ERR:LENGTH"; return; }
                   id(gate_transaction).execute(slot, x);
 
@@ -671,22 +707,8 @@ script:
               esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(),id(gate_ble_conn_ids)[i]);
             }
           }
-          std::string pages[4];
           unsigned count=0;
-          for (int i=1; i<=RK_COUNT; ++i) {
-            const auto &guest=rk_db.entries[i];
-            if (!guest.state) continue;
-            ++count;
-            auto &page=pages[(i-1)/4];
-            if (!page.empty()) page+=" | ";
-            page+=std::to_string(i)+" "+guest.name+(guest.state==RK_ACTIVE ? " (active)" :
-                guest.state==RK_PENDING ? " (pending)" : " (paused)");
-          }
-          id(gate_access_a).publish_state(pages[0].empty() ? "Empty" : pages[0]);
-          id(gate_access_b).publish_state(pages[1].empty() ? "Empty" : pages[1]);
-          id(gate_access_c).publish_state(pages[2].empty() ? "Empty" : pages[2]);
-          id(gate_access_d).publish_state(pages[3].empty() ? "Empty" : pages[3]);
-          id(gate_access_revision).publish_state(rk_db.storage_error ? "Unavailable" : std::to_string(rk_db.revision));
+          for (int i=1; i<=RK_COUNT; ++i) count+=rk_db.entries[i].state!=RK_EMPTY;
           id(gate_access_count).publish_state(std::to_string(count));
 
   - id: gate_transaction
@@ -915,32 +937,8 @@ text_sensor:
     entity_category: diagnostic
     update_interval: never
   - platform: template
-    id: gate_access_a
-    name: "BLE Access 1 to 4"
-    update_interval: never
-  - platform: template
-    id: gate_access_b
-    name: "BLE Access 5 to 8"
-    update_interval: never
-  - platform: template
-    id: gate_access_c
-    name: "BLE Access 9 to 12"
-    update_interval: never
-  - platform: template
-    id: gate_access_d
-    name: "BLE Access 13 to 16"
-    update_interval: never
-  - platform: template
     id: gate_access_count
     name: "BLE Guest count"
-    update_interval: never
-  - platform: template
-    id: gate_access_revision
-    name: "BLE Access revision"
-    update_interval: never
-  - platform: template
-    id: gate_access_result
-    name: "BLE Access result"
     update_interval: never
   - platform: template
     id: gate_ble_last_remote

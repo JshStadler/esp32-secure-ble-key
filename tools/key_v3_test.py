@@ -13,8 +13,9 @@ def array(data):
 def vectors():
     for binding in (b"car-main", b"gate-main"):
         for op, result in ((49, 6), (50, 2), (50, 3), (50, 5), (51, 2), (51, 0)):
-            prefix = bytes([op]) + bytes(range(16))
-            body = b"\0" + binding + b"\0" + bytes([op]) + bytes(range(32))
+            request_id = bytes([7, *range(17, 32)]) if op == 50 else bytes(range(16))
+            prefix = bytes([op]) + request_id
+            body = b"\0" + binding + b"\0" + bytes([op]) + request_id + bytes(range(16, 32))
             request = b"BLEKEY-V3" + body
             reply = b"BLEKEY-V3-ACK" + body + bytes([result])
             def mac(data):

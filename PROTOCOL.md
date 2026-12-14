@@ -1,6 +1,6 @@
 # Secure BLE Key protocol
 
-## API 3.1
+## API 3.2
 
 Car and Gate run the same transaction engine in
 [key_v3.h](ESPHome_Gate_Firmware/key_v3.h). Version 3 replaces API 2 commands,
@@ -20,13 +20,30 @@ directly from `91`. Both send the same PROVE command before an ordinary
 press. A reconnect recovering a press sends QUERY first. The controller
 selects the credential by the first byte of the ID, then verifies its MAC.
 Slot 0 uses the owner PSK. Slots 1–16 select one active guest credential
-in constant time. The remaining 15 ID bytes are independently random per
-new PROVE or PRESS. A QUERY reuses the entire original press ID.
+in constant time. The remaining 15 ID bytes are independently random for
+PROVE and ordinary full-size PRESS. A QUERY reuses the entire original press ID.
 
 Write to `92` with MTU ≥ 36. With MTU 23 send 17 bytes to `95` followed by
 16 to `96` within five seconds on the same connection. Read `93` for Gate
 or subscribe to `93` on Car. Both clients can fall back to a retained Car result
 if the notification is lost. A write callback cannot confirm the result.
+
+### Compact Garmin PRESS
+
+On a verified guest link the watch writes 18 bytes to `92` with response.
+Wire byte `34` (hex) identifies a compact PRESS, followed by the guest slot
+and the regular 16-byte request tag. Both ends reconstruct the ID as the
+slot followed by bytes 1–15 of the current ACK-derived challenge. They
+authenticate the canonical opcode `32`, that ID and the complete 16-byte
+challenge exactly as below. The ordinary PRESS receipt and replay checks
+apply. A compact write cannot establish a session or switch principals.
+The watch saves the reconstructed ID before transmitting. On a lost
+receipt, QUERY sends that original ID over the new connection.
+
+PROVE and recovery QUERY on Garmin still use two writes. The independent
+client randomness in PROVE prevents a fake peripheral from replaying an
+old challenge and its captured proof to the watch. The 20-byte Garmin
+write limit cannot hold both the independent ID and full tag.
 
 ### Wire format
 
@@ -66,8 +83,14 @@ Guest HMAC keys are the full ASCII string `RKnn-` followed by 32 lowercase
 hex digits, with the decimal slot padded to two digits. Never use this
 format for the master PSK. Each guest can PROVE, PRESS and QUERY its own
 receipts, and read Gate state. Only an authenticated owner session may
-manage enrollment or use Car maintenance operations. On Gate the trusted
-ESPHome API also allows editing existing entries, never disclosing a key.
+manage enrollment or use Car maintenance operations. The HA card uses
+the same encrypted owner exchange with binding "gate-ha" over ESPHome's
+encrypted remote_access action. Sending "challenge" returns a fresh 16-byte
+nonce, replacing the previous HA challenge. It expires in 30 seconds and is
+consumed before processing one correctly sized envelope. The request and
+response are lowercase hex. The gate never sends a stored key back. The card
+generates a random 128-bit guest secret and only shows it after verifying a
+successful receipt. BLE and HA use separate challenges and a shared revision.
 
 Owner changes use characteristic `9d` and AES-256-GCM. A write is followed
 by a read and a fresh challenge read. All integers are little endian. Use

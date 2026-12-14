@@ -270,13 +270,16 @@ class BleHandler extends Ble.BleDelegate {
             return;
         }
         _hasPendingPress = false; _intentTimer.stop();
-        _requestId = newRequestId();
+        // Only use the nonce from a verified receipt. Keep this exact ID if
+        // we need to QUERY over a new connection after a lost response.
+        if (_nonce == null) { recover("Not sent", false); return; }
+        _requestId = new [16]b;
+        _requestId[0] = _principal;
+        for (var i = 1; i < 16; i++) { _requestId[i] = _nonce[i]; }
         _sentAt = System.getTimer();
         _pendingCommand = CarKeyProfile.CMD_PRESS;
         show("Sending");
-        // The previous verified exchange already supplied the next challenge.
-        if (_nonce != null) { sendCommand(_nonce); }
-        else { readChallenge(); }
+        sendCommand(_nonce);
     }
     private function readChallenge() {
         _nonce = null;
@@ -318,12 +321,20 @@ class BleHandler extends Ble.BleDelegate {
         try {
             _nonce = nonce;
             var tag = digest(false, 0);
-            var first = new [17]b; _part2 = new [16]b;
-            first[0] = _pendingCommand;
-            for (var i = 0; i < 16; i++) { first[i + 1] = _requestId[i]; _part2[i] = tag[i]; }
-            var c = characteristic(CarKeyProfile.COMMAND_PT1_CHAR_UUID);
+            var compact = _pendingCommand == CarKeyProfile.CMD_PRESS;
+            var c = characteristic(compact ? CarKeyProfile.COMMAND_CHAR_UUID : CarKeyProfile.COMMAND_PT1_CHAR_UUID);
             if (c == null) { recover("Service cache reset", false); return; }
-            _state = STATE_SENDING_COMMAND; _writeStage = 1;
+            var first;
+            if (compact) {
+                first = new [18]b;
+                first[0] = 0x34; first[1] = _principal;
+                for (var j = 0; j < 16; j++) { first[2 + j] = tag[j]; }
+            } else {
+                first = new [17]b; _part2 = new [16]b;
+                first[0] = _pendingCommand;
+                for (var i = 0; i < 16; i++) { first[i + 1] = _requestId[i]; _part2[i] = tag[i]; }
+            }
+            _state = STATE_SENDING_COMMAND; _writeStage = compact ? 2 : 1;
             armOperation();
             c.requestWrite(first, {:writeType => Ble.WRITE_TYPE_WITH_RESPONSE});
         } catch (e) { System.println("Command: " + e.getErrorMessage()); recover("Command failed", false); }
@@ -339,7 +350,7 @@ class BleHandler extends Ble.BleDelegate {
             armOperation();
             try { second.requestWrite(_part2, {:writeType => Ble.WRITE_TYPE_WITH_RESPONSE}); }
             catch (e) { recover("Write failed", false); }
-        } else if (_writeStage == 2 && uuid.equals(CarKeyProfile.COMMAND_PT2_CHAR_UUID)) {
+        } else if (_writeStage == 2 && uuid.equals(isSending() ? CarKeyProfile.COMMAND_CHAR_UUID : CarKeyProfile.COMMAND_PT2_CHAR_UUID)) {
             if (status != Ble.STATUS_SUCCESS) { recover("Write failed", false); return; }
             _part2 = null; _writeStage = 0; _state = STATE_WAITING_STATUS; _readingStatus = false;
             _phaseTimer.stop();

@@ -1,6 +1,6 @@
-# ESPHome Gate BLE API 3.1
+# ESPHome Gate BLE API 3.2
 
-Use the [3.1 clients](../UPGRADE_V3.md) with this configuration. Full and
+Use the [matched clients](../UPGRADE_V3.md) with this configuration. Full and
 split writes share a single command handler. Each key slot has its own
 receipt identity. Duplicate IDs and result queries do not trigger the relay
 or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
@@ -27,14 +27,14 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.1.4-presence` and
+After boot, logs must show `gate-ble-v3.2.0-access` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
 
 ## Car presence in Home Assistant
 
-Gate 3.1.4 listens for the existing Car service UUID and public address. Set `car_ble_address`
+Gate listens for the existing Car service UUID and public address. Set `car_ble_address`
 in your private YAML to the Bluetooth address in Android car card settings.
 Use the colon-separated form, for example `"AA:BB:CC:DD:EE:FF"`. The
 repository template leaves this blank. An empty or malformed address
@@ -74,48 +74,39 @@ connections and verified presses using the app diagnostics.
 
 ## Home Assistant access management
 
-Keep the native API encryption key private. Treat users and automations
-allowed to call the ESPHome management action as gate administrators. A
-BLE guest credential alone cannot call that action. Limit access in your
-Home Assistant deployment before enabling control for other users.
+Use an HTTPS Home Assistant installation with support for ESPHome action
+responses. Install the 3.2 gate firmware first. The card needs no Home
+Assistant backend integration or stored owner key.
 
-For a new device, choose **Manage access → Add device** on the owner's
-Android phone while connected to Gate. Give each watch or phone a name,
-such as `Sam watch`. A watch gets an independently generated key to paste
-into Connect IQ once. A phone exchanges QR codes or the same text and
-derives a key. Select **Pending** to finish pairing now and activate later
-in HA, or **Approve** to allow presses immediately.
+1. Copy [remote-key-access.js](remote-key-access.js) to
+   `/config/www/remote-key-access.js`. Add `/local/remote-key-access.js?v=320`
+   as a JavaScript module under Settings → Dashboards → Resources.
+2. Create an admin-only **Gate access** dashboard. Add a manual card
+   containing `type: custom:remote-key-access`. The default action is
+   `esphome.centurion_d5_evo_remote_access`. For another name set `service`
+   to the actual action name without the `esphome.` prefix.
+3. Open the card as an administrator and unlock with the private Gate
+   owner key. Use only a trusted browser, HA server and dashboard resources.
+   Any script running on that origin could read secrets during use. Never
+   put the key into dashboard YAML, automation inputs or service data.
+4. Select **Add device**, enter a name and generate an active or pending
+   press-only key. Copy the entire `RKnn-…` value into Connect IQ or the
+   guest phone's initial Gate PSK field. Use a private channel and clear
+   the clipboard after use. For phone-to-phone enrollment without sharing a
+   secret as text, the Android owner can still pair by QR or pairing text.
+5. **Pending approval** lists invitations created here or by the Android
+   owner. Choose **Approve** when ready. **Suspend** disables a key until
+   **Resume**. **Rename** keeps the key and **Revoke** deletes it permanently.
+   The owner is separate and cannot be removed here. Revoke and reissue
+   if a key is lost. **Refresh** reads the current list after another edit.
 
-The directory uses four short text entities to fit all 16 devices into HA
-state strings. The numbers identify guest slots. For example, `2 Sam watch
-(pending)` appears in the first page. To activate it use slot 2, operation
-`approve` and the current revision. Do not enter the owner key in HA.
-
-**BLE Access 1 to 4** through **BLE Access 13 to 16** show slot, name and
-status. **BLE Guest count** includes suspended and pending slots.
-**BLE Access revision** identifies the current list. Copy its integer value
-before each change. It changes at restart or after an edit. A stale request
-is refused, even when a revoked slot has been reused.
-
-In Developer Tools → Actions, choose the ESPHome action ending in
-`_manage_remote`. For example, to approve a pending entry in slot 3,
-substitute the actual action name and current revision below.
-
-```yaml
-action: esphome.centurion_d5_evo_manage_remote
-data:
-  operation: approve
-  slot: 3
-  revision: 12345
-  label: ""
-```
-
-The operations are `approve`, `suspend`, `resume`, `revoke` and `rename`.
-Supply a 1–20 character printable ASCII `label` without a vertical bar for
-`rename`. Leave it empty for the other operations. Check **BLE Access result**
-and the refreshed directory. Provision new keys through the owner phone.
-Choose **Pending** there to defer activation until approval in HA or Android.
-An OTA reflash is unnecessary. No keys appear in the published directory.
+The card locks after three minutes from the last request, on page hide
+or removal, or via **Lock**. The gate rejects stale revisions. If the
+connection drops while editing, unlock again and check the list before
+retrying. **BLE Guest count** includes all active, suspended and pending
+devices. Old numbered directory sensors and the legacy
+`manage_remote` action are retired. The card encrypts names and credentials
+in transit. The last successful press name remains visible in HA.
 
 **Gate BLE Remote** emits `owner_press` or `guest_1_press` through
 `guest_16_press` for a new accepted press. Update old transport-based

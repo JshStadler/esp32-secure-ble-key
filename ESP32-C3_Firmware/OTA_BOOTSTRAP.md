@@ -1,6 +1,6 @@
 # Car BLE OTA bootstrap
 
-## Install the 3.1 bootstrap over USB
+## Install the 3.2 bootstrap over USB
 
 See [the upgrade guide](../UPGRADE_V3.md) before changing the phone or watch.
 Use a 4 MiB ESP32-C3 with the project's partition layout. Keep the original
@@ -19,7 +19,7 @@ esptool.py --chip esp32c3 --port COMx --baud 460800 write_flash `
   0x00000 bootloader.bin `
   0x08000 partitions.bin `
   0x0f000 ota_data_initial.bin `
-  0x20000 BLE-Car-Key-v3.1.1-signed-ota.bin
+  0x20000 BLE-Car-Key-v3.2.0-signed-ota.bin
 ```
 
 Do not erase all flash or use a merged image. Both can destroy the stored
@@ -71,7 +71,7 @@ embedded RSA signature before changing boot slots. A failed or interrupted
 transfer leaves the currently running slot intact.
 
 The release copy intended for subsequent BLE OTA is
-`Car/BLE-Car-Key-v3.1.1-signed-ota.bin`. Do not use the bootloader,
+`Car/BLE-Car-Key-v3.2.0-signed-ota.bin`. Do not use the bootloader,
 partition-table, or OTA-metadata binaries in the mobile OTA picker.
 
 Reinstalling the same signed application image is supported and is a useful

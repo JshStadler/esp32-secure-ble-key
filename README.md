@@ -1,15 +1,15 @@
-# Remote Key 3.1
+# Remote Key 3.2
 
 Remote Key lets a phone or watch press a physical remote button over Bluetooth
 Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
 controls a Centurion gate and reports its controller state. Both work locally
 without a cloud account. The car project does not control ignition.
 
-**Upgrade the firmware before replacing your apps.** The 3.1 clients and
-firmware use a new command protocol. See the [installation and test guide](UPGRADE_V3.md)
+**Upgrade the firmware before replacing your apps.** Use 3.2 watch apps with 3.2 controllers.
+Android stays on 3.1.1. See the [installation and test guide](UPGRADE_V3.md)
 for the order of operations, USB recovery, and first-time key setup.
 
-## What changes in 3.1
+## What changes in 3.2
 
 - One private owner PSK per controller restores access on a replacement phone.
   **Manage access** issues up to 16 independent, named press-only credentials.
@@ -20,8 +20,11 @@ for the order of operations, USB recovery, and first-time key setup.
   verified reply. The normal path removes a challenge read on the watch and
   Gate, and the challenge notification on Car. Android reads the initial
   challenge with the identity and defers maintenance subscriptions.
-- [Home Assistant](ESPHome_Gate_Firmware/README.md) can manage existing
-  guest slots, including approving pending grants. No guest key is sent to HA.
+- [Home Assistant](ESPHome_Gate_Firmware/README.md#home-assistant-access-management)
+  manages named gate devices and generates press-only keys. The owner unlocks
+  the card locally. Service events contain no plaintext credentials.
+- A ready Garmin press takes one 18-byte write. Authentication and receipt
+  recovery retain both writes and the full 128-bit authentication tags.
 - Power, advertising and scanning settings are unchanged. Compare timings
   and energy on hardware before drawing conclusions about speed or battery life.
 

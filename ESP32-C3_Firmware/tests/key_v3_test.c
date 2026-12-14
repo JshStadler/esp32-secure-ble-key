@@ -37,6 +37,32 @@ int main(void) {
         assert(!memcmp(next, v->reply_mac+16, 16));
         assert(!key_verify(mac, key, v->binding, v->packet, next));
         assert(!memcmp(reply, v->reply, sizeof(reply)));
+        if (v->packet[0] == KEY_PRESS) {
+            uint8_t wire[18] = { KEY_COMPACT_PRESS, 7 };
+            memcpy(wire+2, v->packet+17, 16);
+            assert(!key_expand_press(packet, wire, false, 7, nonce));
+            assert(!key_expand_press(packet, wire, true, 8, nonce));
+            wire[1] = 0;
+            assert(!key_expand_press(packet, wire, true, 0, nonce));
+            wire[1] = 7;
+            assert(key_expand_press(packet, wire, true, 7, nonce));
+            assert(!memcmp(packet, v->packet, 33));
+            assert(key_verify(mac, key, v->binding, packet, nonce));
+            key_history_t receipts = {0};
+            assert(key_execute(&receipts, 1, 7, packet, pulse, packet) == KEY_ACCEPTED);
+            packet[0] = KEY_QUERY;
+            assert(key_execute(&receipts, 2, 7, packet, pulse, packet) == KEY_ACCEPTED);
+            assert(calls == 1);
+            calls = 0;
+            assert(key_expand_press(packet, wire, true, 7, next));
+            assert(!key_verify(mac, key, v->binding, packet, next));
+            for (int n = 0; n < 18; ++n) {
+                wire[n] ^= 1;
+                assert(!key_expand_press(packet, wire, true, 7, nonce) ||
+                       !key_verify(mac, key, v->binding, packet, nonce));
+                wire[n] ^= 1;
+            }
+        }
         for (int n = 0; n < 33; ++n) {
             memcpy(packet, v->packet, 33);
             packet[n] ^= 1;
