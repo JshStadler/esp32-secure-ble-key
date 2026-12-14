@@ -9,6 +9,7 @@ class CarPresence {
   enum State { UNKNOWN, HOME, AWAY };
   static constexpr int64_t MISS_MS = 300000;
   static constexpr int64_t CONFIRM_MS = 90000;
+  static constexpr int64_t PERIOD_MS = 12000;
 
   static bool valid(const std::string &mac) {
     if (mac.size() != 17 || mac == "00:00:00:00:00:00" || mac == "FF:FF:FF:FF:FF:FF") return false;
@@ -37,47 +38,61 @@ class CarPresence {
   }
   void pause(int64_t now) {
     resume_at_ = now + 8000;
-    running_ = false;
+    requested_ = -1;
   }
 
-  // Count only observed time with the scanner running. Controller downtime,
-  // long stalls and connected sessions never count towards absence.
-  void tick(int64_t now, bool running) {
-    running = running && can_scan();
-    if (running && running_ && now > tick_ && now - tick_ <= 4000)
-      listened_ += now - (last_ > tick_ ? last_ : tick_);
-    running_ = running;
-    tick_ = now;
-    if (last_scan_ >= 0 && now - last_scan_ >= MISS_MS) {
-      state_ = UNKNOWN;
-      listened_ = 0;
-      first_ = -1;
-      last_scan_ = -1;
-    }
-    if (running) last_scan_ = now;
-    if (valid_ && running && listened_ >= MISS_MS) {
+  // One second of continuous passive listening every twelve seconds.
+  // Never charge interrupted or missing scan cycles against the car.
+  bool due(int64_t now) {
+    if (!permitted(now, false) || now < next_) return false;
+    next_ = now + PERIOD_MS;
+    requested_ = now;
+    return true;
+  }
+  void complete(int64_t now) {
+    const auto started = requested_;
+    requested_ = -1;
+    if (started < 0 || now-started < 900 || now-started > 3000) return;
+    last_scan_ = now;
+    if (last_ >= started) return;
+    if (misses_ < MISS_MS/PERIOD_MS) ++misses_;
+    // Without an initial confirmed sighting a bad address or poor range
+    // cannot be distinguished from actual absence.
+    if (confirmed_ && misses_ >= MISS_MS/PERIOD_MS && now-last_ >= MISS_MS) {
       state_ = AWAY;
       first_ = -1;
     }
   }
+  void tick(int64_t now) {
+    if (last_scan_ >= 0 && now - last_scan_ >= MISS_MS) {
+      state_ = UNKNOWN;
+      misses_ = 0;
+      first_ = last_scan_ = -1;
+    }
+  }
+
+  bool matches(const char *mac) const { return can_scan() && target_ == mac; }
 
   void observe(int64_t now, const char *mac, int rssi) {
-    if (!can_scan()) return;
-    if (target_ != mac) return;
+    if (!matches(mac)) return;
     last_scan_ = now;
     if (first_ < 0 || now-first_ > CONFIRM_MS) first_ = now;
-    else if (now-first_ >= 1000) state_ = HOME;
+    else if (now-first_ >= 1000) {
+      confirmed_ = true;
+      state_ = HOME;
+    }
     if (rssi >= -127 && rssi <= 20)
       signal_ = (last_ < 0 || now-last_ > CONFIRM_MS || signal_ == 127)
                   ? rssi : (3*signal_ + rssi)/4;
     last_ = now;
-    listened_ = 0;
+    misses_ = 0;
   }
 
-  std::string status() const {
+  std::string status(bool allowed = false) const {
     if (!enabled_) return "Disabled";
     if (!valid_) return "Set car BLE address";
-    if (!running_) return "Paused";
+    if (!allowed) return "Paused";
+    if (!confirmed_ && misses_ >= MISS_MS/PERIOD_MS) return "No car confirmed";
     return state_ == UNKNOWN ? "Checking" : "Monitoring";
   }
   State state() const { return state_; }
@@ -85,12 +100,17 @@ class CarPresence {
   int signal(int64_t now) const { return last_ >= 0 && now-last_ < CONFIRM_MS ? signal_ : 127; }
 
  private:
-  bool enabled_{false}, valid_{false}, running_{false};
+  bool enabled_{false}, valid_{false}, confirmed_{false};
   std::string target_;
   State state_{UNKNOWN};
   int signal_{127};
-  int64_t resume_at_{15000}, tick_{0}, last_scan_{-1}, listened_{0};
+  unsigned misses_{0};
+  int64_t resume_at_{15000}, requested_{-1}, next_{0}, last_scan_{-1};
   int64_t first_{-1}, last_{-1};
 };
 
 inline CarPresence car_monitor;
+struct CarPacketCounts {
+  unsigned total{}, address{}, service{}, accepted{};
+};
+inline CarPacketCounts car_packets;

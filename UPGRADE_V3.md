@@ -58,7 +58,7 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.1.2-presence` after restart. The gate must be compiled locally
+`gate-ble-v3.1.4-presence` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone

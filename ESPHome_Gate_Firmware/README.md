@@ -27,14 +27,14 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.1.2-presence` and
+After boot, logs must show `gate-ble-v3.1.4-presence` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
 
 ## Car presence in Home Assistant
 
-Gate 3.1.2 works with the existing Car advertisement. Set `car_ble_address`
+Gate 3.1.4 listens for the existing Car service UUID and public address. Set `car_ble_address`
 in your private YAML to the Bluetooth address in Android car card settings.
 Use the colon-separated form, for example `"AA:BB:CC:DD:EE:FF"`. The
 repository template leaves this blank. An empty or malformed address
@@ -44,17 +44,26 @@ Open the Centurion device in Home Assistant.
 
 | Entity | Meaning |
 | --- | --- |
-| Car home | Presence after two matching public advertisements at least one second apart within 90 seconds. Away after five minutes of scanning without a match. |
+| Car home | Presence after two matching public advertisements at least one second apart within 90 seconds. Away requires a previous confirmation, five minutes since the last sighting and 25 complete missed scans. |
 | Car presence monitoring | Turn off to stop scanning immediately. The switch preference survives reboot. |
-| Car presence status | Checking, Monitoring, Paused, Disabled or Set car BLE address. |
+| Car presence status | Checking, Monitoring, Paused, Disabled, No car confirmed or Set car BLE address. |
 | Car BLE signal | Smoothed RSSI in dBm. Becomes unknown after 90 seconds without a match, at the next 30-second refresh. |
 | Car last seen | Seconds since a matching packet, sampled every 30 seconds. Unknown until a sighting. |
 
-The gate listens passively for 10 ms per 320 ms while idle, after the first
+The gate listens passively for one second every 12 seconds while idle, after the first
 15 seconds of boot. A gate BLE connection pauses scans until eight seconds
 after the last disconnect. Gate firmware uploads also pause them. Long
 pauses invalidate presence after five minutes. A phone that keeps its gate
 connection open can therefore prevent updates. No sighting is saved to flash.
+After boot, changing the address or toggling monitoring, Home remains
+unknown until two sightings confirm the car. If five minutes of scanning
+pass without a confirmed sighting, check the address, car power, BLE
+advertising, controller range and antenna placement. A scan with no
+matches cannot establish whether an unseen car is away.
+
+ESPHome logs show aggregate 30-second counts for all packets, address
+matches, car service matches and fully accepted sightings. Other Bluetooth
+addresses and payloads are never logged by this monitor.
 
 This is an estimate of radio visibility. Walls, radio congestion, loss of
 car power and a car using all three BLE connections can look like departure.

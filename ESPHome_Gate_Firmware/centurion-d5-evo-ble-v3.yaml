@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.1.2-presence"
+  gate_ble_build: "gate-ble-v3.1.4-presence"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -45,7 +45,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.2,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.1.4,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -181,7 +181,9 @@ ota:
     encryption:
     on_begin:
       then:
-        - lambda: id(gate_updating) = true;
+        - lambda: |-
+            id(gate_updating) = true;
+            car_monitor.pause(esp_timer_get_time()/1000);
     on_error:
       then:
         - lambda: id(gate_updating) = false;
@@ -311,25 +313,33 @@ esp32_ble:
   connection_timeout: 20s
   max_connections: 5
 
-# At most 10 ms per 320 ms while idle. Never solicit a scan response,
+# One second per 12 seconds while idle. Never solicit a scan response,
 # reserve a client slot or initiate a connection to the car.
 esp32_ble_tracker:
   id: car_scanner
   scan_parameters:
     active: false
     continuous: false
-    duration: 120s
-    interval: 320ms
-    window: 10ms
+    duration: 1s
+    interval: 100ms
+    window: 100ms
+  on_scan_end:
+    - lambda: car_monitor.complete(esp_timer_get_time()/1000);
   on_ble_advertise:
     - then:
         - lambda: |-
-            if (x.get_address_type() != BLE_ADDR_TYPE_PUBLIC) return;
+            // Aggregate counts only. Never collect other advertisers' identities.
+            char mac[18];
+            const bool target = car_monitor.matches(x.address_str_to(mac));
+            ++car_packets.total;
+            if (target) ++car_packets.address;
             static const auto car_service = esphome::esp32_ble::ESPBTUUID::from_raw("a1b2c3d4-e5f6-7890-abcd-ef1234567890");
             for (const auto &uuid : x.get_service_uuids()) {
               if (uuid != car_service) continue;
-              char mac[18];
-              car_monitor.observe(esp_timer_get_time()/1000, x.address_str_to(mac), x.get_rssi());
+              ++car_packets.service;
+              if (!target || x.get_address_type() != BLE_ADDR_TYPE_PUBLIC) return;
+              ++car_packets.accepted;
+              car_monitor.observe(esp_timer_get_time()/1000, mac, x.get_rssi());
               break;
             }
 
@@ -1135,6 +1145,14 @@ sensor:
 # Absolute authentication deadline: public reads never extend it. Keep session
 # slots reserved until on_disconnect, so late writes cannot reuse a closing slot.
 interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (car_monitor.can_scan() && !id(gate_updating)) {
+            ESP_LOGI("car_presence", "30s packets=%u address=%u service=%u matches=%u",
+                     car_packets.total, car_packets.address, car_packets.service, car_packets.accepted);
+          }
+          car_packets = {};
   - interval: 2s
     then:
       - lambda: |-
@@ -1144,9 +1162,9 @@ interval:
           bool connected = false;
           for (auto conn : id(gate_ble_conn_ids)) if (conn != 65535) connected = true;
           const bool allowed = monitor.permitted(now, connected) && !id(gate_updating);
-          if (allowed) id(car_scanner).start_scan_if_idle();
-          else if (id(car_scanner).scan_running()) id(car_scanner).stop_scan();
-          monitor.tick(now, allowed && id(car_scanner).scan_running());
+          monitor.tick(now);
+          if (allowed && monitor.due(now)) id(car_scanner).start_scan_if_idle();
+          if (!allowed && id(car_scanner).scan_running()) id(car_scanner).stop_scan();
           const auto current = monitor.state();
           if (current == CarPresence::UNKNOWN) {
             if (id(car_home).has_state()) id(car_home).invalidate_state();
@@ -1154,7 +1172,7 @@ interval:
             const bool home = current == CarPresence::HOME;
             if (!id(car_home).has_state() || id(car_home).state != home) id(car_home).publish_state(home);
           }
-          const auto mode = monitor.status();
+          const auto mode = monitor.status(allowed);
           if (id(car_monitor_status).state != mode) id(car_monitor_status).publish_state(mode);
   - interval: 2s
     then:
