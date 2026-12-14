@@ -2,6 +2,6 @@
     <setting propertyKey="@Properties.psk"
              title="@Strings.PskLabel"
              prompt="@Strings.PskPrompt">
-        <settingConfig type="password" required="true" maxLength="37"/>
+        <settingConfig type="password" required="false" maxLength="37"/>
     </setting>
 </settings>

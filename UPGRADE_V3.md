@@ -6,7 +6,7 @@ differ. Keep a working physical remote and a copy of each device key available.
 Finish any pending car key change before upgrading. Keep your old firmware
 and clients together in case you need to revert.
 
-Use 3.4 controllers and Android 3.4 with the unchanged 3.3 Garmin apps.
+Use 3.4 controllers and Android 3.4 with the 3.3.x Garmin apps.
 Existing 3.1 and later named credentials survive normal firmware upgrades.
 The two split-write characteristics have been removed. If a client has
 cached the old service layout, reconnect and reset the pairing if needed.
@@ -34,7 +34,12 @@ the same firmware signing key, use the **existing** Android app's local
 firmware picker. Select `Car/BLE-Car-Key-v3.4.0-signed-ota.bin` only. Keep
 power stable throughout the transfer and for at least two minutes after
 restart. The old app will lose authentication once the new image starts.
-Use the new app in step 3 to verify the running version before retrying.
+No phone or watch connection is needed for validation. The firmware checks
+for a continuous healthy minute of local BLE operation and requests rollback
+if validation has not succeeded by the two-minute check. Use the new app in
+step 3 to verify the running version before retrying. A live health read of
+2.x means the old firmware is running. Check the old app's event log for
+the transfer result before assuming rollback.
 
 For USB recovery, a single-slot installation or a new board, read
 [Car USB installation](ESP32-C3_Firmware/OTA_BOOTSTRAP.md). An installed
@@ -127,7 +132,7 @@ distribution. For USB sideloading, copy only the matching model's `.prg`
 files to `GARMIN/APPS` on the watch. For example, a Forerunner 265 takes
 `Garmin/Car-fr265.prg` and `Garmin/Gate-fr265.prg`. In Garmin Connect
 or Connect IQ paste each generated watch key into its matching app's
-**Watch key (press only)** setting and sync. Never enter the owner PSK.
+**Watch key** setting, save, sync and reopen the app. Never enter the owner PSK.
 If USB sideloading does not expose app settings, use a settings-capable
 Connect IQ installation to provision the key.
 

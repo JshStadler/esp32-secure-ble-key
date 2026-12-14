@@ -10,12 +10,31 @@ using Toybox.StringUtil;
 enum { STATE_IDLE, STATE_SCANNING, STATE_CONNECTING, STATE_CONNECTED,
        STATE_READING_CHALLENGE, STATE_SENDING_COMMAND, STATE_WAITING_STATUS, STATE_ERROR }
 
+// Validate before scanning. Never show or log a saved credential.
+function watchKeyIssue(key) {
+    if (!(key instanceof Lang.String) || key.length() == 0 || key.equals("SET_IN_CONNECT_IQ")) {
+        return "No watch key";
+    }
+    if (key.length() < 2 || !key.substring(0,2).equals("RK")) { return "Wrong key type"; }
+    if (key.length() != 37) { return "Wrong length"; }
+    if (!key.substring(4,5).equals("-")) { return "Invalid key"; }
+    for (var i = 2; i < 37; i++) {
+        if (i == 4) { continue; }
+        var chars = i < 4 ? "0123456789" : "0123456789abcdef";
+        if (chars.find(key.substring(i,i+1)) == null) { return "Invalid key"; }
+    }
+    var slot = key.substring(2,4).toNumber();
+    if (slot < 1 || slot > 16) { return "Invalid slot"; }
+    return null;
+}
+
 // One command write followed by a retained receipt read on either controller.
 class BleHandler extends Ble.BleDelegate {
     var _device = null;
     var _state = STATE_IDLE;
     var _statusText = "Ready";
     var _registered = false;
+    var _registering = false;
     var _stopped = true;
     var _authenticated = false;
     var _hasPendingPress = false;
@@ -27,6 +46,8 @@ class BleHandler extends Ble.BleDelegate {
     var _windowTimer;
     var _intentTimer;
     var _principal = 0;
+    var _watchKey = null;
+    var _keyIssue = null;
     var _requestId = null;
     var _nonce = null;
     var _checking = false;
@@ -40,37 +61,46 @@ class BleHandler extends Ble.BleDelegate {
         _phaseTimer = new Timer.Timer();
         _windowTimer = new Timer.Timer();
         _intentTimer = new Timer.Timer();
-        Ble.setDelegate(self);
-        try { Ble.registerProfile(CarKeyProfile.getProfileDef()); }
-        catch (e) { System.println("Profile registration: " + e.getErrorMessage()); }
     }
     function getStatusText() { return _statusText; }
     function getState() { return _state; }
     function hasPendingPress() { return _hasPendingPress; }
     function isConnected() { return !_stopped && _authenticated && _device != null && _device.isConnected(); }
-    private function configured() {
-        var key = Application.Properties.getValue("psk");
-        // A watch must never be configured with an owner credential.
-        if (!(key instanceof Lang.String) || key.length() != 37 || !key.substring(0,2).equals("RK")
-            || !key.substring(4,5).equals("-")) { return false; }
-        for (var i = 2; i < 37; i++) {
-            if (i == 4) { continue; }
-            var chars = i < 4 ? "0123456789" : "0123456789abcdef";
-            if (chars.find(key.substring(i,i+1)) == null) { return false; }
-        }
-        _principal = key.substring(2,4).toNumber();
-        return _principal >= 1 && _principal <= 16;
-    }
+    function getKeyIssue() { return _keyIssue; }
     private function show(text) { _statusText = text; WatchUi.requestUpdate(); }
     function startConnectionWindow() {
         recordInteraction();
-        if (!configured()) { _stopped = true; _state = STATE_ERROR; show("Set watch key in Connect IQ"); return; }
+        // Keep the slot and HMAC key from the same settings snapshot.
+        var key = Application.Properties.getValue("psk");
+        _keyIssue = watchKeyIssue(key);
+        if (_keyIssue != null) {
+            _watchKey = null;
+            _principal = 0;
+            _stopped = true;
+            _state = STATE_ERROR;
+            show(_keyIssue);
+            return;
+        }
+        _watchKey = key;
+        _principal = key.substring(2,4).toNumber();
         _stopped = false;
-        if (_registered) { startScan(); } else { show("Preparing Bluetooth..."); }
+        if (_registered) { startScan(); return; }
+        show("Preparing BLE");
+        if (_registering) { return; }
+        _registering = true;
+        try {
+            Ble.setDelegate(self);
+            Ble.registerProfile(CarKeyProfile.getProfileDef());
+        } catch (e) {
+            _registering = false;
+            _state = STATE_ERROR;
+            show("BLE unavailable");
+        }
     }
     function applySettings() { disconnect(); startConnectionWindow(); }
     function cleanup() {
         _stopped = true;
+        _watchKey = null;
         _phaseTimer.stop(); _windowTimer.stop();
         _intentTimer.stop(); _requestId = null; _checking = false; _nonce = null;
         stopScan();
@@ -81,7 +111,7 @@ class BleHandler extends Ble.BleDelegate {
     }
     function disconnect() { cleanup(); releaseDevice(); _state = STATE_IDLE; show("Disconnected"); }
     function forceUnpair() {
-        if (_checking || isSending()) { return; }
+        if (_watchKey == null || _checking || isSending()) { return; }
         disconnect();
         try {
             var devices = [];
@@ -101,7 +131,7 @@ class BleHandler extends Ble.BleDelegate {
     }
     private function owns(device) { return !_stopped && _device != null && _device.equals(device); }
     private function ownsCharacteristic(c) { return owns(c.getService().getDevice()); }
-    private function stopScan() { try { Ble.setScanState(Ble.SCAN_STATE_OFF); } catch (e) {} }
+    private function stopScan() { if (!_registered) { return; } try { Ble.setScanState(Ble.SCAN_STATE_OFF); } catch (e) {} }
     private function startScan() {
         if (_stopped || !_registered || _state == STATE_SCANNING || _state == STATE_CONNECTING) { return; }
         _phaseTimer.stop();
@@ -135,9 +165,10 @@ class BleHandler extends Ble.BleDelegate {
     }
     function onProfileRegister(uuid, status) {
         if (!uuid.equals(CarKeyProfile.SERVICE_UUID)) { return; }
+        _registering = false;
         _registered = status == Ble.STATUS_SUCCESS;
         if (_registered && !_stopped) { startScan(); }
-        else if (!_registered) { _state = STATE_ERROR; show("Bluetooth unavailable"); }
+        else if (!_registered && !_stopped) { _state = STATE_ERROR; show("BLE unavailable"); }
     }
     function onScanStateChanged(scanState, status) {
         if (!_stopped && _state == STATE_SCANNING && (status != Ble.STATUS_SUCCESS || scanState == Ble.SCAN_STATE_OFF)) { recover("Scan interrupted", true); }
@@ -211,7 +242,7 @@ class BleHandler extends Ble.BleDelegate {
     function sendPress() {
         recordInteraction();
         if (_checking || isSending()) { return; }
-        if (!configured()) { show("Set watch key"); return; }
+        if (_watchKey == null) { return; }
         if (_hasPendingPress) {
             _hasPendingPress = false; _intentTimer.stop(); show("Canceled"); return;
         }
@@ -288,7 +319,7 @@ class BleHandler extends Ble.BleDelegate {
     }
     private function digest(reply, result) {
         var hmac = new Cryptography.HashBasedMessageAuthenticationCode({:algorithm => Cryptography.HASH_SHA256,
-            :key => utf8(Application.Properties.getValue("psk"))});
+            :key => utf8(_watchKey)});
         hmac.update(utf8(reply ? "BLEKEY-V3-ACK" : "BLEKEY-V3")); hmac.update([0]b);
         hmac.update(utf8(CarKeyProfile.BINDING)); hmac.update([0, _pendingCommand]b);
         hmac.update(_requestId); hmac.update(_nonce);

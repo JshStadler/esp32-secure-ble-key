@@ -1,5 +1,6 @@
 <strings>
     <string id="AppName">BLE Car Key</string>
-    <string id="PskLabel">Watch key (press only)</string>
-    <string id="PskPrompt">Paste a watch key from Remote Key access management. Never enter the owner PSK.</string>
+    <string id="PskLabel">Watch key (RK, 37 chars)</string>
+    <string id="PskPrompt">Paste the full press-only key from Manage access in Remote Key. Never enter the owner PSK.</string>
+    <string id="KeySource">Manage access</string>
 </strings>

@@ -1,3 +1,3 @@
 <properties>
-    <property id="psk" type="string">SET_IN_CONNECT_IQ</property>
+    <property id="psk" type="string"></property>
 </properties>

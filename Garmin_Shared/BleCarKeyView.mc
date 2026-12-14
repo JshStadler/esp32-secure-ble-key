@@ -21,7 +21,6 @@ class BleCarKeyView extends WatchUi.View {
         if (checking) { status = "Checking result"; }
         else if (_bleHandler.uncertain()) { status = "Unable to confirm"; }
         else if (queued) { status = "Queued for " + _bleHandler.secondsLeft().toString() + "s"; }
-        else if (status.find("Set PSK") != null) { status = "PSK not set"; }
         else if (status.find("Connection slow") != null) { status = "Connecting"; }
         else if (status.find("Retrying") != null) { status = "Retrying"; }
 
@@ -31,6 +30,18 @@ class BleCarKeyView extends WatchUi.View {
         dc.clear();
         dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
         dc.drawText(x, h * 0.14, Graphics.FONT_TINY, Application.loadResource(Rez.Strings.AppName), center);
+        var issue = _bleHandler.getKeyIssue();
+        if (issue != null) {
+            // Keep setup text near the wide part of the round display.
+            dc.setColor(0xffc34b, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(x, h * 0.30, Graphics.FONT_SMALL, issue, center);
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(x, h * 0.46, Graphics.FONT_TINY, Application.loadResource(Rez.Strings.KeySource), center);
+            dc.drawText(x, h * 0.58, Graphics.FONT_TINY, "37 chars, starts RK", center);
+            dc.setColor(0x91c7ff, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(x, h * 0.74, Graphics.FONT_TINY, "Sync Connect IQ", center);
+            return;
+        }
         dc.setColor(accent, Graphics.COLOR_TRANSPARENT);
         var font = Graphics.FONT_SMALL;
         if (dc.getTextWidthInPixels(status, font) > x * 1.65) { font = Graphics.FONT_TINY; }
