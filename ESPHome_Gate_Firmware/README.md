@@ -1,4 +1,4 @@
-# ESPHome Gate BLE API 3.4
+# ESPHome Gate BLE API 3.5
 
 Use the [matched clients](../UPGRADE_V3.md) with this configuration. Full and
 compact commands share a single write characteristic. Each key slot has its own
@@ -17,7 +17,7 @@ or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
 ## Install with ESPHome OTA
 
 Copy the complete `ESPHome_Gate_Firmware` directory from the release. Keep
-`centurion-d5-evo-ble-v3.yaml`, `gate_mac.h`, `key_v3.h`, `access_v3.h`,
+`centurion-d5-evo-ble-v3.yaml`, `gate_mac.h`, `gate_state_v3.h`, `key_v3.h`, `access_v3.h`,
 `access_esp_v3.h`, `car_presence_v3.h` and `components/gate_ble_signal/` together. Use ESPHome
 2026.10.0, your own `secrets.yaml` and the [upgrade order](../UPGRADE_V3.md).
 Changing the owner PSK requires a recompile. Changing a guest does not.
@@ -27,10 +27,22 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.4.0-compact` and
+After boot, logs must show `gate-ble-v3.5.0-live` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
+
+## Live status
+
+The [live BLE service](../PROTOCOL.md#live-gate-status) and Home Assistant
+use the same LED decoder. Closing needs two qualifying intervals (165–330
+pulses/minute), opening needs three (70–145), and a steady position uses
+the 2.1-second pulse timeout. Fault patterns take precedence. There is no
+fixed post-press delay and no inferred position from relay activation.
+When upgrading from 3.4, copy the new `gate_state_v3.h` beside the YAML.
+Test with a phone and watch connected. Check that both show the same
+state when a separate remote operates the gate. Check the final steady state
+and reconnect after disabling a credential.
 
 ## Car presence in Home Assistant
 
@@ -75,7 +87,7 @@ connections and verified presses using the app diagnostics.
 ## Home Assistant access management
 
 Use an HTTPS Home Assistant installation with support for ESPHome action
-responses. Install the 3.4 gate firmware first. The card needs no Home
+responses. Install the 3.5 gate firmware first. The card needs no Home
 Assistant backend integration or stored owner key.
 
 1. Copy [remote-key-access.js](remote-key-access.js) to

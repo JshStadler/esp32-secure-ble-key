@@ -1,6 +1,12 @@
-# BLE Gate Key 3.3.1
+# BLE Gate Key 3.5.0
 
-Use the [3.4 controller firmware](../UPGRADE_V3.md). Both watch apps
+The bottom label shows the authenticated position or fault. A press receipt
+confirms acceptance. Wait for the LED decoder to report motion or a final
+position. The watch subscribes once per connection and uses no polling timer.
+If status is missing after a firmware upgrade, reconnect and reset the cached
+BLE pairing if necessary. Keep a copy of the named watch key.
+
+Use the [3.5 controller firmware](../UPGRADE_V3.md). Both watch apps
 can be installed together. Give each app its own press-only key.
 
 In Home Assistant, unlock **Gate access** with the gate owner PSK.

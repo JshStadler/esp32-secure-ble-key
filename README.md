@@ -1,15 +1,28 @@
-# Remote Key 3.4
+# Remote Key 3.5
 
 Remote Key lets a phone or watch press a physical remote button over Bluetooth
 Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
 controls a Centurion gate and reports its controller state. Both work locally
 without a cloud account. The car project does not control ignition.
 
-**Upgrade the firmware before replacing your apps.** Use Android 3.4 and
-Garmin 3.3 with the 3.4 controllers. See the [installation and test guide](UPGRADE_V3.md)
-for the order of operations, USB recovery, and first-time key setup.
+## Live gate status in 3.5
 
-## What changes in 3.4
+Install the [gate firmware](ESPHome_Gate_Firmware/README.md) first, then
+Android 3.5 and BLE Gate Key 3.5. Car firmware 3.4.x and BLE Car Key 3.3.x
+can stay installed. For a move from v2, read the [upgrade guide](UPGRADE_V3.md)
+before replacing any apps. Keep a physical remote available during setup.
+
+- The gate sends its decoded position or fault in the authenticated reply,
+  including on a watch or an Android connection with MTU 23.
+- The app subscribes once and receives changes when the gate confirms them.
+  No 1.5-second polling timer runs on a live connection.
+- **Press accepted** confirms the controller invoked the relay. The position
+  can still read **Closed** until the LED pattern confirms **Opening**.
+  Check the gate directly if movement or a clear path matters.
+- No position is broadcast in advertising. [Protocol details](PROTOCOL.md#live-gate-status)
+  cover the signed snapshot, private updates and fallback for older devices.
+
+## Access and connectivity
 
 - One private owner PSK per controller restores access on a replacement phone.
   **Manage access** issues up to 16 independent, named press-only credentials.

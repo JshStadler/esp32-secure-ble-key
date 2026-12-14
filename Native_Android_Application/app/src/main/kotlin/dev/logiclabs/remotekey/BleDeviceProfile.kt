@@ -27,6 +27,7 @@ data class BleDeviceProfile(
     val otaStatusUuid: UUID,
     val deviceStateUuid: UUID,
 ) {
+    val liveUuid get() = UUID.fromString(commandUuid.toString().dropLast(2) + "9e")
     val signalUuid get() = UUID.fromString(commandUuid.toString().dropLast(2) + "9c")
     val supportsRemotePskUpdate get() = type == BleDeviceType.CAR
     val supportsBleOta get() = type == BleDeviceType.CAR

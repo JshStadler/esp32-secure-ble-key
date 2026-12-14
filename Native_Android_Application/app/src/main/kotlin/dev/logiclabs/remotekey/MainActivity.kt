@@ -741,7 +741,10 @@ class MainActivity : ThemedActivity() {
             val runtime = runtimes.getValue(profile.id)
             runtime.state = state
             runtime.message = ConnectionStatusText.label(state, message, runtime.hasConnected)
-            if (state != BleCarKeyClient.State.CONNECTED) runtime.ready = false
+            if (state != BleCarKeyClient.State.CONNECTED) {
+                runtime.ready = false
+                runtime.deviceState = null
+            }
             firmwarePanels.forEach { it.refreshInstalled() }
             updateDeviceView(profile.id)
             if (state == BleCarKeyClient.State.DISCONNECTED && message == BleCarKeyClient.UPDATE_REQUIRED &&

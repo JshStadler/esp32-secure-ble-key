@@ -12,6 +12,7 @@ internal class KeyExchange(
     nonce: ByteArray,
     private val key: String,
     private val compact: Boolean = false,
+    private val live: Boolean = false,
 ) {
     companion object {
         const val PROVE: Byte = 0x31
@@ -29,6 +30,7 @@ internal class KeyExchange(
     init {
         require(op == PROVE || op == PRESS || op == QUERY)
         require(id == null && op != QUERY || id?.size == 16)
+        require(!live || profile.supportsLiveState)
         require(nonce.size == 16 && key.isNotEmpty())
     }
     private val slot = AccessProtocol.slot(key)
@@ -44,10 +46,12 @@ internal class KeyExchange(
     private var next: ByteArray? = null
     val nextChallenge get() = if (written) next?.copyOf() else null
     // Bind owner fallback to a separate purpose, even for full-length press tags.
-    private val binding = profile.securityBinding + if (compact && slot == 0) "-press" else ""
+    private val binding = (if (live) "gate-live" else profile.securityBinding) + if (compact && slot == 0) "-press" else ""
     private val body = byteArrayOf(0) + binding.toByteArray() + byteArrayOf(0) + prefix + nonce
     private var written = false
     private var verified: Int? = null
+    private var snapshot: String? = null
+    val gateSnapshot get() = if (written) snapshot else null
     val completedResult get() = if (written) verified else null
     fun packet(): ByteArray {
         val tag = CarKeyProtocol.hmac("BLEKEY-V3".toByteArray() + body, key)
@@ -66,7 +70,9 @@ internal class KeyExchange(
     // Notifications can arrive before Android reports the final characteristic write.
     fun receive(value: ByteArray): Boolean {
         if (value.size != 19 || value[0] != 0xd3.toByte() || value[1] != signedOp) return false
-        val result = value[2].toInt()
+        val code = value[2].toInt()
+        if (code < 0) return false
+        val result = if (live) code and 15 else code
         val valid = when (op) {
             PROVE -> result == PROVED
             PRESS -> result == ACCEPTED || result == BUSY || result == FULL
@@ -76,6 +82,7 @@ internal class KeyExchange(
         val tag = CarKeyProtocol.hmac("BLEKEY-V3-ACK".toByteArray() + body + value[2], key)
         if (!MessageDigest.isEqual(tag.copyOf(16), value.copyOfRange(3, 19))) return false
         next = tag.copyOfRange(16, 32)
+        if (live) snapshot = GateStream.states[code ushr 4]
         verified = result
         return true
     }

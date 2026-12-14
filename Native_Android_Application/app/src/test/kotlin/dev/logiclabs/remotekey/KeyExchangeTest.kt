@@ -83,4 +83,73 @@ class KeyExchangeTest {
     @Test(expected = IllegalArgumentException::class) fun rejectsInvalidNonce() {
         KeyExchange(BleDeviceProfiles.CAR, KeyExchange.PRESS, id, byteArrayOf(), key)
     }
+
+    @Test fun liveGateFullOwner() {
+        val secret = "synthetic-review-key"
+        val request = KeyExchange(BleDeviceProfiles.GATE, KeyExchange.PROVE, id, nonce, secret, false, live = true)
+        assertArrayEquals(hex("31000102030405060708090a0b0c0d0e0f0bedbaf898ad6d9015d3ab67d7a5d2b6"), request.packet())
+        val receipt = hex("d3311648d0cd54a0d062325c615ce15e445e57")
+        assertFalse(request.receive(receipt.copyOf().apply { this[2] = 0x26 }))
+        assertTrue(request.receive(receipt))
+        assertNull(request.gateSnapshot)
+        request.writeCompleted()
+        assertEquals("Closed", request.gateSnapshot)
+        assertEquals(KeyExchange.PROVED, request.completedResult)
+        val stream = GateStream(request.nextChallenge!!, secret)
+        val opening = hex("000001b212416c25fbb226b262d708102eebc0ee")
+        val open = hex("00000201d97ecaaf704a2862e418da8f65723315")
+        assertNull(GateStream(nonce, secret).receive(opening))
+        for (i in opening.indices) assertNull(stream.receive(opening.copyOf().apply { this[i] = (this[i].toInt() xor 1).toByte() }))
+        assertEquals("Opening", stream.receive(opening))
+        assertNull(stream.receive(opening))
+        assertEquals("Open", stream.receive(open))
+        assertNull(stream.receive(opening))
+        assertEquals("Low battery", stream.receive(hex("000003fcb53141766500bed9d8b36ffc3c633bc0")))
+    }
+
+    @Test fun liveGateCompactOwner() {
+        val secret = "synthetic-review-key"
+        val request = KeyExchange(BleDeviceProfiles.GATE, KeyExchange.PROVE, id, nonce, secret, true, live = true)
+        assertArrayEquals(hex("c001020304050607fa31e87e5ac56db8512c956b"), request.packet())
+        val receipt = hex("d335160ebb2b9de20a25b292c5ac8e6a8737eb")
+        assertFalse(request.receive(receipt.copyOf().apply { this[2] = 0x26 }))
+        assertTrue(request.receive(receipt))
+        assertNull(request.gateSnapshot)
+        request.writeCompleted()
+        assertEquals("Closed", request.gateSnapshot)
+        assertEquals(KeyExchange.PROVED, request.completedResult)
+        val stream = GateStream(request.nextChallenge!!, secret)
+        val opening = hex("00000146aaaf780c93e1ab871e32ce0ff4255ea4")
+        val open = hex("000002ec3b14348616c98644345006ed5195352e")
+        assertNull(GateStream(nonce, secret).receive(opening))
+        for (i in opening.indices) assertNull(stream.receive(opening.copyOf().apply { this[i] = (this[i].toInt() xor 1).toByte() }))
+        assertEquals("Opening", stream.receive(opening))
+        assertNull(stream.receive(opening))
+        assertEquals("Open", stream.receive(open))
+        assertNull(stream.receive(opening))
+        assertEquals("Low battery", stream.receive(hex("00000377ceb6d2fcec220557b822bae572f7b5af")))
+    }
+
+    @Test fun liveGateCompactGuest() {
+        val secret = "RK01-0123456789abcdef0123456789abcdef"
+        val request = KeyExchange(BleDeviceProfiles.GATE, KeyExchange.PROVE, id, nonce, secret, true, live = true)
+        assertArrayEquals(hex("a001020304050607d9d0ed0882f6f8c9342964e4"), request.packet())
+        val receipt = hex("d33516da2294b190e0f17647cca6b1e5679cf5")
+        assertFalse(request.receive(receipt.copyOf().apply { this[2] = 0x26 }))
+        assertTrue(request.receive(receipt))
+        assertNull(request.gateSnapshot)
+        request.writeCompleted()
+        assertEquals("Closed", request.gateSnapshot)
+        assertEquals(KeyExchange.PROVED, request.completedResult)
+        val stream = GateStream(request.nextChallenge!!, secret)
+        val opening = hex("000001cbed45cf22c43dfb5305b524569b8a09c2")
+        val open = hex("000002bdef59dcaf52fb46e7e5bc071d5cbffa0f")
+        assertNull(GateStream(nonce, secret).receive(opening))
+        for (i in opening.indices) assertNull(stream.receive(opening.copyOf().apply { this[i] = (this[i].toInt() xor 1).toByte() }))
+        assertEquals("Opening", stream.receive(opening))
+        assertNull(stream.receive(opening))
+        assertEquals("Open", stream.receive(open))
+        assertNull(stream.receive(opening))
+        assertEquals("Low battery", stream.receive(hex("0000032530b5d00302f17aac76b29a9af5fe7f32")))
+    }
 }

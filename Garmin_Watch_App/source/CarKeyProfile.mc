@@ -2,6 +2,7 @@ using Toybox.BluetoothLowEnergy as Ble;
 
 // UUIDs matching the ESP32 firmware
 class CarKeyProfile {
+    static const LIVE_UUID = null;
     static const DEVICE_NAME = "BLE-Device";
     static const BINDING = "car-main";
     static const SERVICE_UUID         = Ble.longToUuid(0xa1b2c3d4e5f67890l, 0xabcdef1234567890l);

@@ -55,7 +55,8 @@ class BleCarKeyView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
         dc.drawText(x, y, Graphics.FONT_SMALL, queued ? "Cancel" : (busy ? "Wait" : "Press"), center);
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        var gate = _bleHandler.gateLabel();
         dc.drawText(x, h * 0.86, Graphics.FONT_TINY,
-            queued ? "SELECT cancels" : (busy ? "Please wait" : "Use SELECT"), center);
+            queued ? "SELECT cancels" : (busy ? "Please wait" : (gate == null ? "Use SELECT" : gate)), center);
     }
 }

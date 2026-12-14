@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.4.0-compact"
+  gate_ble_build: "gate-ble-v3.5.0-live"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -36,6 +36,7 @@ esphome:
     - <esp_timer.h>
     - key_v3.h
     - gate_mac.h
+    - gate_state_v3.h
     - car_presence_v3.h
     - access_v3.h
     - access_esp_v3.h
@@ -45,7 +46,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.4.0,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.0,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -89,6 +90,17 @@ esphome:
                 }
               }
               id(gate_ble_status).set_value("ERR:NO_SESSION");
+            });
+            id(gate_live).on_read([](uint16_t conn_id) {
+              std::vector<uint8_t> data;
+              for (size_t i=0; i<5; ++i) {
+                if (id(gate_ble_conn_ids)[i]!=conn_id || id(gate_ble_closing)[i] ||
+                    !id(gate_ble_authenticated)[i]) continue;
+                auto key=rk_select(&rk_db,R"owner(${gate_owner})owner",id(gate_principal)[i]);
+                data=gate_streams[i].frame(gate_mac,key,id(gate_decoder_state));
+                break;
+              }
+              id(gate_live).set_value(std::move(data));
             });
             id(gate_ble_device_state).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
@@ -389,6 +401,7 @@ esp32_ble_server:
           esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(), id);
           return;
         }
+        gate_streams[slot] = {};
         id(gate_ble_conn_ids)[slot] = id;
         id(gate_principal)[slot] = 0;
         id(gate_access_replies)[slot].clear();
@@ -407,6 +420,7 @@ esp32_ble_server:
         for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
           if (id(gate_ble_conn_ids)[slot] == id) {
             id(gate_access_replies)[slot].clear();
+            gate_streams[slot] = {};
             id(gate_ble_conn_ids)[slot] = 65535;
             id(gate_ble_closing)[slot] = false;
             id(gate_ble_auth_failures)[slot] = 0;
@@ -475,7 +489,7 @@ esp32_ble_server:
                     id(gate_ble_statuses)[slot] = "ERR:LENGTH";
                     return;
                   }
-                  id(gate_transaction).execute(slot, x);
+                  id(gate_transaction).execute(slot, x, false);
 
         - id: gate_ble_identity
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567897
@@ -519,6 +533,25 @@ esp32_ble_server:
                     id(gate_signal).request(id, x);
                     return;
                   }
+                }
+
+        # Append to preserve all existing handles. A read after subscription
+        # covers transitions between the signed snapshot and CCCD activation.
+        - id: gate_live
+          uuid: b1b2c3d4-e5f6-7890-abcd-ef123456789e
+          write: true
+          read: true
+          notify: true
+          on_write:
+            - lambda: |-
+                for (int i=0; i<5; ++i) {
+                  if (id(gate_ble_conn_ids)[i]!=id || id(gate_ble_closing)[i]) continue;
+                  if (x.size()!=18 && x.size()!=20 && x.size()!=33) {
+                    id(gate_ble_statuses)[i]="ERR:LENGTH";
+                    return;
+                  }
+                  id(gate_transaction).execute(i, x, true);
+                  return;
                 }
 
 event:
@@ -611,6 +644,7 @@ script:
     parameters:
       slot: int
       wire: uint8_t[]
+      live: bool
     then:
       - lambda: |-
           if (slot < 0 || slot >= 5 || id(gate_ble_closing)[slot]) return;
@@ -622,7 +656,12 @@ script:
               id(gate_ble_authenticated)[slot],id(gate_principal)[slot],nonce.data(),
               &rk_history,esp_timer_get_time()/1000);
           const uint8_t matched = packet[1];
-          const char *binding = !matched && wire.size()!=33 ? "gate-main-press" : "gate-main";
+          const bool limited = !matched && wire.size()!=33;
+          const char *binding = live ? (limited ? "gate-live-press" : "gate-live")
+                                     : (limited ? "gate-main-press" : "gate-main");
+          // A press must not rotate the stream while its reply is in flight.
+          if (!live || !id(gate_ble_authenticated)[slot] || packet[0]!=KEY_PRESS)
+            gate_streams[slot] = {};
           const char *key = rk_select(&rk_db,R"owner(${gate_owner})owner",matched);
           if (!decoded || !key || (id(gate_ble_authenticated)[slot] && id(gate_principal)[slot]!=matched) ||
               !key_verify(gate_mac,key,binding,packet.data(),nonce.data())) {
@@ -658,18 +697,40 @@ script:
             id(gate_ble_remote_event).trigger(matched ? "guest_"+std::to_string(matched)+"_press" : "owner_press");
           }
           uint8_t reply[19];
-          if (key_reply(gate_mac,key,binding,packet.data(),nonce.data(),result,reply,current.data()))
+          // The result codes occupy the low nibble. Authenticate the snapshot
+          // in the same MAC and keep the existing 19-byte reply and 128-bit tag.
+          uint8_t code = live ? (result | (id(gate_decoder_state) << 4)) : result;
+          if (key_reply(gate_mac,key,binding,packet.data(),nonce.data(),code,reply,current.data())) {
             status.assign(reinterpret_cast<const char *>(reply),sizeof(reply));
-          else {
+            if (live && !gate_streams[slot].active) gate_streams[slot].begin(current.data());
+          } else {
+            id(gate_ble_authenticated)[slot] = false;
             esp_fill_random(current.data(),16);
             status="ERR:CRYPTO";
+          }
+
+  - id: gate_set_state
+    parameters:
+      value: int
+    then:
+      - lambda: |-
+          if (value == id(gate_decoder_state) || value < 0 || value > 7) return;
+          id(gate_decoder_state) = value;
+          for (size_t i=0; i<5; ++i) {
+            if (id(gate_ble_conn_ids)[i]==65535 || !id(gate_ble_authenticated)[i] ||
+                id(gate_ble_closing)[i] || !gate_streams[i].active) continue;
+            auto key=rk_select(&rk_db,R"owner(${gate_owner})owner",id(gate_principal)[i]);
+            auto data=gate_streams[i].frame(gate_mac,key,value);
+            if (data.empty()) continue;
+            id(gate_live).set_value(std::move(data));
+            id(gate_live).notify();
           }
 
   - id: gate_publish_closed
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 1;
+          id(gate_set_state).execute(1);
       - logger.log: "Closed"
       - text_sensor.template.publish:
           id: status
@@ -683,7 +744,7 @@ script:
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 2;
+          id(gate_set_state).execute(2);
       - logger.log: "Open"
       - text_sensor.template.publish:
           id: status
@@ -697,7 +758,7 @@ script:
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 3;
+          id(gate_set_state).execute(3);
       - logger.log: "Opening"
       - text_sensor.template.publish:
           id: status
@@ -710,7 +771,7 @@ script:
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 4;
+          id(gate_set_state).execute(4);
       - logger.log: "Closing"
       - text_sensor.template.publish:
           id: status
@@ -723,7 +784,7 @@ script:
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 5;
+          id(gate_set_state).execute(5);
       - logger.log: "Pillar light override"
       - text_sensor.template.publish:
           id: status
@@ -736,7 +797,7 @@ script:
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 6;
+          id(gate_set_state).execute(6);
       - logger.log: "No Mains"
       - text_sensor.template.publish:
           id: status
@@ -749,7 +810,7 @@ script:
     mode: restart
     then:
       - lambda: |-
-          id(gate_decoder_state) = 7;
+          id(gate_set_state).execute(7);
       - logger.log: "Low Battery"
       - text_sensor.template.publish:
           id: status

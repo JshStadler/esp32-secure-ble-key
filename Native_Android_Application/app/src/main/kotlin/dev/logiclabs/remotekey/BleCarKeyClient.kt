@@ -57,6 +57,10 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private var otaControl: BluetoothGattCharacteristic? = null
     private var otaData: BluetoothGattCharacteristic? = null
     private var otaStatus: BluetoothGattCharacteristic? = null
+    private var live: BluetoothGattCharacteristic? = null
+    private var stream: GateStream? = null
+    private var subscribed = false
+    private var pushedDuringCommand = false
     private var deviceState: BluetoothGattCharacteristic? = null
     private val recovery = PressRecovery()
     private var exchange: KeyExchange? = null
@@ -260,6 +264,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     }
     private fun receiveNotification(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) = dispatch(g) {
         when (c.uuid) {
+            profile.liveUuid -> receiveGateState(value)
             profile.statusUuid -> receiveStatus(value)
             profile.otaStatusUuid -> handleOtaStatus(value.toString(Charsets.UTF_8))
         }
@@ -293,7 +298,10 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             val caps = fields.last().split(',')
             if (fields.size != 5 || fields[0] != "blekey" || fields[1] != "3" ||
                 fields[2] != profile.securityBinding || "key3" !in caps || "access1" !in caps) return@read fail(UPDATE_REQUIRED)
-            if (profile.supportsLiveState) gateFirmware = DeviceHealth.gateIdentity(value)
+            if (profile.supportsLiveState) {
+                gateFirmware = DeviceHealth.gateIdentity(value)
+                if ("live1" in caps) live = service.getCharacteristic(profile.liveUuid)
+            }
             securePskSupported = !compact && owner && "psk2" in caps
             healthSupported = !compact && "health1" in caps
             gateSignalSupported = !compact && profile.supportsLiveState && "signal1" in caps
@@ -309,7 +317,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             }
         }
     }
-    private fun enableNotifications(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+    private fun enableNotifications(g: BluetoothGatt, c: BluetoothGattCharacteristic, done: () -> Unit = {}) {
         if (stopped || gatt !== g) return
         queue.enqueue("notify:${c.uuid}", {
             val descriptor = c.getDescriptor(CCCD_UUID)
@@ -321,7 +329,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
                 @Suppress("DEPRECATION")
                 g.writeDescriptor(descriptor)
             }
-        })
+        }, done)
     }
     private fun subscribeMaintenance() {
         if (maintenanceSubscribed) return
@@ -506,11 +514,12 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
 
     private fun sendCommand(op: Byte, recovered: ByteArray? = null) {
         val current = nonce ?: return fail("No fresh challenge")
-        val c = command ?: return fail("Command characteristic missing")
+        val c = live ?: command ?: return fail("Command characteristic missing")
         commandAt = SystemClock.elapsedRealtime()
-        val request = KeyExchange(profile, op, recovered, current, psk, compact)
+        val request = KeyExchange(profile, op, recovered, current, psk, compact, live != null)
         // Preserve the signed ID even when reconnecting at a different MTU.
         if (op == KeyExchange.PRESS) recovery.begin(commandAt, request.receiptId)
+        pushedDuringCommand = false
         exchange = request
         stage = when (op) {
             KeyExchange.PROVE -> "authenticate"
@@ -567,7 +576,10 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         if (freshConnection) {
             gatt?.device?.address?.let(listener::onDeviceAddress)
             listener.onState(State.CONNECTED, if (compact) "Authenticated · Press only (small MTU)" else "Authenticated")
-            scheduleStatePoll()
+        }
+        request.gateSnapshot?.let {
+            if (freshConnection) stream = GateStream(requireNotNull(nonce), psk)
+            if (!pushedDuringCommand) listener.onDeviceState(it)
         }
         if (request.op != KeyExchange.PROVE) {
             recovery.clear()
@@ -580,7 +592,27 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             }
             listener.onCommandResult(result == KeyExchange.ACCEPTED, message)
         }
-        if (!stopped) publishReady()
+        if (stopped) return
+        // Dispatch an already queued tap before optional state setup.
+        publishReady()
+        if (freshConnection && live == null) legacyGateState()
+        if (!stopped && !subscribed && exchange == null) {
+            val c = live ?: return
+            val g = gatt ?: return
+            if (c.getDescriptor(CCCD_UUID) == null) return
+            subscribed = true
+            enableNotifications(g, c) {
+                // Catch a transition that raced the first snapshot and subscription.
+                read(c, ::receiveGateState)
+            }
+        }
+    }
+
+    private fun receiveGateState(frame: ByteArray) {
+        stream?.receive(frame)?.let {
+            if (exchange != null) pushedDuringCommand = true
+            listener.onDeviceState(it)
+        }
     }
 
     private fun handleStatus(value: String) {
@@ -596,15 +628,15 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             return
         }
     }
-    private fun scheduleStatePoll() {
-        if (deviceState == null) return
-        later(1_500) {
-            val c = deviceState
-            if (c != null && ready && !queue.busy && pendingCommand == null && pskRequest == null && !otaInFlight && healthCallback == null && radioCallback == null) {
-                read(c) { val state = it.toString(Charsets.UTF_8); if (state.startsWith("ERR:")) fail("Device session requires authentication") else listener.onDeviceState(state) }
-            }
-            scheduleStatePoll()
+    // Only older, read-only gate firmware needs periodic refreshes.
+    private fun legacyGateState() {
+        val c = deviceState ?: return
+        if (readyForRequest) read(c) {
+            val state = it.toString(Charsets.UTF_8)
+            if (state.startsWith("ERR:")) fail("Device session requires authentication")
+            else listener.onDeviceState(state)
         }
+        later(1_500) { legacyGateState() }
     }
     private fun write(c: BluetoothGattCharacteristic, value: ByteArray, done: () -> Unit = {}) {
         val g = gatt ?: return fail("Bluetooth connection disappeared")
@@ -783,6 +815,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         challenge = null; command = null; status = null; pskUpdate = null
         compact = false
         otaControl = null; otaData = null; otaStatus = null; deviceState = null
+        live = null; stream = null; subscribed = false
         exchange = null
         phoneRssi = null; phoneRssiRequest.reset()
         nonce = null; ready = false; securePskSupported = false; healthSupported = false; gateSignalSupported = false; gateFirmware = null; radioSupported = false; radioPowerSupported = false; radioDualPowerSupported = false
