@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AccessProtocolTest {
+    @Test fun hyphenatedWatchNameIsValidForBothGrantAndRename() {
+        val key = AccessProtocol.credential(1, "a".repeat(32))
+        for (op in listOf(AccessProtocol.GRANT, AccessProtocol.RENAME)) {
+            val change = AccessProtocol.Change(op, 1, 7, "Joshua-Watch", if (op == AccessProtocol.GRANT) key else "")
+            assertEquals(86, AccessProtocol.Exchange(change, "car-main", ByteArray(16), "owner").packet.size)
+        }
+    }
+
     private val guest = "RK07-0123456789abcdef0123456789abcdef"
     private fun bytes(text: String) = text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private val nonce = ByteArray(16) { it.toByte() }

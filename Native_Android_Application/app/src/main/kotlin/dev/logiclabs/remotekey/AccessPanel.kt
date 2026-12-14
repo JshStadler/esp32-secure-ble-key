@@ -10,7 +10,6 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
-import android.view.WindowManager
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import com.google.zxing.BarcodeFormat
@@ -29,6 +28,8 @@ internal class AccessPanel(private val host: MainActivity) {
     private var current: AlertDialog? = null
     private var scanAfterPermission: (() -> Unit)? = null
     private var generation = 0
+    private var waitingForOwner: (() -> Unit)? = null
+    fun connectionReady() { waitingForOwner?.invoke() }
     private val permission = host.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val start = scanAfterPermission
         scanAfterPermission = null
@@ -42,13 +43,13 @@ internal class AccessPanel(private val host: MainActivity) {
         current?.dismiss()
         val window = builder.create()
         current = window
-        window.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.setOnDismissListener { stop() }
         window.show()
         return window
     }
     fun close() {
         generation++
+        waitingForOwner = null
         scanAfterPermission = null
         handler.removeCallbacksAndMessages(null)
         current?.dismiss()
@@ -170,25 +171,40 @@ internal class AccessPanel(private val host: MainActivity) {
         }
     }
 
-    fun manage(profile: BleDeviceProfile, send: (Change, (Directory?, String?) -> Unit) -> Unit) {
+    fun manage(profile: BleDeviceProfile, send: (Change, (Directory?, String?) -> Unit) -> Boolean) {
         begin()
         Owner(profile, send, generation).submit(Change())
     }
 
     private inner class Owner(val profile: BleDeviceProfile,
-                              val send: (Change, (Directory?, String?) -> Unit) -> Unit,
+                              val send: (Change, (Directory?, String?) -> Unit) -> Boolean,
                               val session: Int) {
         fun submit(change: Change, after: (Directory) -> Unit = ::directory) {
             if (generation != session) return
             val waiting = show(dialog(profile.displayName).setMessage(
                 if (change.op == AccessProtocol.LIST) "Reading access list…" else "Saving on the controller…")
                 .setCancelable(false))
-            send(change) { result, error ->
-                if (generation != session || current !== waiting) return@send
+            fun finish(result: Directory?, error: String?) {
+                if (generation != session || current !== waiting) return
                 if (result != null) after(result) else show(dialog("Access unavailable")
                     .setMessage(error ?: "Refresh the access list.")
                     .setPositiveButton("Refresh") { _, _ -> submit(Change()) }.setNegativeButton("Close", null))
             }
+            // Wait only before dispatch. Never replay a submitted mutation on a new link.
+            fun attempt() {
+                if (generation != session || current !== waiting) return
+                waitingForOwner = null
+                if (send(change, ::finish)) return
+                waiting.setMessage("Waiting for the owner connection…")
+                waitingForOwner = ::attempt
+            }
+            attempt()
+            if (waitingForOwner != null) handler.postDelayed({
+                if (generation == session && current === waiting && waitingForOwner != null) {
+                    waitingForOwner = null
+                    finish(null, "No owner connection. Nothing was sent. Check Bluetooth and refresh.")
+                }
+            }, 15_000)
         }
 
         private fun directory(list: Directory) {

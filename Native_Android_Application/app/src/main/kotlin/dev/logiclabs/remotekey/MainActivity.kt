@@ -769,6 +769,7 @@ class MainActivity : ThemedActivity() {
             }
             updateDeviceView(profile.id)
             if (ready && healthDeviceId == profile.id && !hasPendingOperations) healthFetch?.invoke()
+            if (ready && !hasPendingOperations) accessPanel.connectionReady()
             if (ready && !hasPendingOperations) firmwareHealthFetch?.invoke()
             if (ready && maintenanceDeviceId == profile.id && !maintenanceDispatched) {
                 maintenanceDispatched = true
@@ -1178,6 +1179,7 @@ class MainActivity : ThemedActivity() {
         if (!requireBluetoothAvailable()) return
         healthDialog?.dismiss()
         val content = text("Connecting for device health…", 15f, false).apply {
+            setLineSpacing(dp(3).toFloat(), 1f)
             setPadding(dp(24), dp(16), dp(24), dp(16))
             setTextIsSelectable(true)
         }
@@ -1207,7 +1209,7 @@ class MainActivity : ThemedActivity() {
         fun showResult(token: Int, snapshot: DeviceHealth?, error: String?) {
             if (!dialog.isShowing || !healthRequest.complete(token)) return
             if (snapshot != null) lastDeviceHealth[profile.id] = TimedDeviceHealth(snapshot, android.os.SystemClock.elapsedRealtime())
-            content.text = snapshot?.display() ?: error ?: "Health data unavailable"
+            content.text = snapshot?.summary(colors) ?: error ?: "Health data unavailable"
             if (snapshot != null && expectedRadio != null && snapshot.radio != expectedRadio) {
                 content.text = "The ESP reports different advertising settings. Review the current values below.\n\n${content.text}"
             }
@@ -1291,17 +1293,12 @@ class MainActivity : ThemedActivity() {
             power == null -> "Transmit power control requires standalone ESP firmware v2.8.8 or later."
             idlePower == null -> "This firmware uses one fixed power level. Update to v2.8.10 for connected/recent and inactive advertising power."
             !connectionsStayHigh -> "Update the standalone ESP firmware to v2.8.10 to keep connected links at high power. This older firmware also lowers connection power after inactivity."
-            else -> "Connected phone/watch links always use the high power level. Only advertising power follows the inactivity timer above. Boot, connections, disconnections and authenticated commands restart the recent-activity window. " +
-                "Initial discovery uses inactive power: the ESP cannot detect a phone or watch passively scanning. " +
-                "Health refreshes do not extend the window. OTA transfers hold recent-activity power."
-        } + "\n\nHigher power can improve ESP-to-phone/watch range and uses more energy while transmitting. " +
-            "Lowering the high power level may disconnect a distant phone or watch. Inactive advertising power affects discovery range. " +
-            "Inactive power must not exceed recent-activity power. Choose the same value for both to keep fixed power.", 13f, false))
-        layout.addView(text("Use an interval (100) or range (50-100). Higher intervals advertise less often and can delay discovery. " +
-            "Intervals: 20-2000 ms, in multiples of 0.625 ms; multiples of 5 ms are easiest. Inactivity: 5-3600 seconds. " +
-            "Inactive intervals must be at least as long as recent-activity intervals.\n\n" +
-            "Settings apply immediately and stay saved on the ESP after restart or OTA. Connections, disconnections and authenticated commands restart the recent-activity window. " +
-            "Reading device health does not restart that window. Existing connections keep their connection timing.", 13f, false))
+            else -> "Inactive power affects discovery and gate presence. For a range test, set it to the recent power and leave both intervals unchanged. Higher power uses more energy."
+        }, 13f, false).apply { setTextColor(colors.secondary) })
+        layout.addView(text("Enter 20–2000 ms as a number or range (50-100). Use multiples of 0.625 ms. The inactive interval must be at least as long. The timer accepts 5–3600 seconds. Changes persist on the ESP.", 13f, false).apply {
+            setTextColor(colors.secondary)
+            setPadding(0, dp(8), 0, 0)
+        })
         val status = text("", 14f, false).apply { setPadding(0, dp(12), 0, 0) }
         layout.addView(status)
         val dialog = AppAppearance.dialog(this)
@@ -1367,6 +1364,7 @@ class MainActivity : ThemedActivity() {
         }
         var settingsHealthPending = false
         var settingsHealthStarted = false
+        var checkRequested = false
         val firmwarePanel = FirmwareUpdatePanel(this, profile, {
             lastDeviceHealth[profile.id]?.takeIf { runtime.ready && android.os.SystemClock.elapsedRealtime() - it.capturedAt <= 60_000 }?.health
         }, { image ->
@@ -1387,9 +1385,10 @@ class MainActivity : ThemedActivity() {
             setHintTextColor(colors.muted)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
+        val initialAddress = profile.defaultAddress ?: runtime.cachedAddress
         val configuredAddress = EditText(this).apply {
             hint = "BLE address (optional)"
-            setText(profile.defaultAddress ?: runtime.cachedAddress.orEmpty())
+            setText(initialAddress.orEmpty())
             setTextColor(colors.text)
             setHintTextColor(colors.muted)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
@@ -1402,13 +1401,13 @@ class MainActivity : ThemedActivity() {
             setPadding(0, dp(6), 0, dp(6))
         }
         val autoConnectSwitch = Switch(this).apply {
-            text = "Connect automatically when the app opens"
+            text = "Connect on app open"
             setTextColor(colors.text)
             isChecked = runtime.autoConnect
             setPadding(0, dp(6), 0, dp(6))
         }
         val locationSwitch = Switch(this).apply {
-            text = "Record location when this device is triggered"
+            text = "Log location after a press"
             setTextColor(colors.text)
             isChecked = runtime.recordLocation
             setPadding(0, dp(6), 0, dp(6))
@@ -1417,19 +1416,17 @@ class MainActivity : ThemedActivity() {
             setTextColor(colors.secondary)
             setPadding(0, dp(2), 0, dp(8))
         }
-        layout.addView(sectionLabel("Device"))
-        layout.addView(name, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-        layout.addView(configuredAddress, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
-        layout.addView(sectionLabel("Security"))
+        fun section() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(sectionLabel("Access and automation"))
         if (store.get(pskJournalKey(profile)) != null) {
-            layout.addView(primaryButton("Recover interrupted PSK change") {
+            layout.addView(settingRow("Recover interrupted PSK change") {
                 recoverPskChange(profile)
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         if (guest) {
             layout.addView(text("Press only · Slot " + AccessProtocol.slot(runtime.psk), 15f, true))
         } else if (runtime.psk.isNotEmpty() && !runtime.recoveryRequired) {
-            layout.addView(primaryButton("Manage access") {
+            layout.addView(settingRow("Manage access", "Pair a watch or phone, suspend or revoke") {
                 settingsDialog.dismiss()
                 authenticate("Authenticate to manage device access") { ok ->
                     if (ok && appForeground && authenticated && profile in profiles && !hasPendingOperations) {
@@ -1437,83 +1434,109 @@ class MainActivity : ThemedActivity() {
                         if (clients[profile.id]?.isRunning != true) ensureClient(profile)
                         accessPanel.manage(profile) { change, reply ->
                             val client = clients[profile.id]
-                            if (!appForeground || !authenticated || client == null || hasPendingOperations)
-                                reply(null, "Waiting for the owner connection. Tap Refresh when ready.")
-                            else client.manage(change, reply)
+                            if (!appForeground || !authenticated || profile !in profiles || hasPendingOperations) {
+                                reply(null, "Finish the current operation and reopen Manage access.")
+                                true
+                            } else if (client?.readyForRequest != true) {
+                                false
+                            } else {
+                                client.manage(change, reply)
+                                true
+                            }
                         }
                     }
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
+        if (profile.type == BleDeviceType.CAR) {
+            layout.addView(settingRow("Connect when car radio disconnects", radioHint(profile)) {
+                settingsDialog.dismiss()
+                openRadioSetup(profile)
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        if (!guest) {
+            layout.addView(settingRow("Device health", "Signal, firmware and radio settings") {
+                settingsDialog.dismiss()
+                showDeviceHealth(profile)
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        layout.addView(sectionLabel("Preferences"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        layout.addView(autoConnectSwitch, LinearLayout.LayoutParams(-1, -2))
+        layout.addView(locationSwitch, LinearLayout.LayoutParams(-1, -2))
+        layout.addView(sectionLabel("Device settings"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        val connection = section()
+        connection.addView(sectionLabel("Device name"))
+        connection.addView(name)
+        connection.addView(sectionLabel("Bluetooth address"))
+        connection.addView(configuredAddress)
+        connection.addView(cachedSwitch, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        connection.addView(address, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        connection.addView(text("Save changes before reconnecting or scanning.", 12f, false),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        connection.addView(settingRow("Reconnect") {
+            if (restartDeviceConnection(profile, false)) settingsDialog.dismiss()
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        connection.addView(settingRow("Rescan for this device") {
+            if (restartDeviceConnection(profile, true)) settingsDialog.dismiss()
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val expandConnection = layout.settingsGroup("Name and Bluetooth", initialAddress ?: "Learn the address on connection", connection)
+        val keys = section()
         val pskActionLabel = when {
             guest -> "Replace key on this phone"
             runtime.psk.isEmpty() -> "Set PSK on app"
             profile.supportsRemotePskUpdate -> "Change PSK on ESP and app"
             else -> "Change PSK saved on app"
         }
-        layout.addView(primaryButton(pskActionLabel) {
+        keys.addView(settingRow(pskActionLabel) {
             showPskEditor(profile, recovery = false, onSaved)
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         if (!guest && runtime.psk.isNotEmpty() && profile.supportsRemotePskUpdate) {
-            layout.addView(primaryButton("Change PSK saved on app") {
+            keys.addView(settingRow("Change PSK saved on app") {
                 authenticate("Authenticate for PSK recovery") { ok ->
                     if (ok) showPskEditor(profile, recovery = true, onSaved)
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-            layout.addView(text(
-                "The ESP-and-app change requires the existing PSK. The app-only option replaces this phone's saved copy and does not change the ESP.",
+            keys.addView(text(
+                "Use the phone-only option to recover an existing key.",
                 12f,
                 false,
             ).apply { setTextColor(colors.secondary) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         } else if (!guest && !profile.supportsRemotePskUpdate) {
-            layout.addView(text(
+            keys.addView(text(
                 "PSK changes here affect only this app. Update the matching ESPHome secret and firmware separately.",
                 12f,
                 false,
             ).apply { setTextColor(colors.secondary) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
-        layout.addView(sectionLabel("Connection"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        layout.addView(autoConnectSwitch, LinearLayout.LayoutParams(-1, -2))
-        layout.addView(cachedSwitch, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        layout.addView(address, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        layout.addView(text("Press and Device health can still connect when automatic connection is off. Reconnect and Rescan use the saved connection settings; save any edits first.", 12f, false),
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        layout.addView(primaryButton("Reconnect") {
-            if (restartDeviceConnection(profile, false)) settingsDialog.dismiss()
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        layout.addView(primaryButton("Rescan for this device") {
-            if (restartDeviceConnection(profile, true)) settingsDialog.dismiss()
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        layout.addView(sectionLabel("History"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        layout.addView(locationSwitch, LinearLayout.LayoutParams(-1, -2))
-        layout.addView(text(
-            "When enabled, successful ${profile.displayName.lowercase()} presses add a location pin to the operation log.",
-            12f,
-            false,
-        ).apply {
-            setTextColor(colors.secondary)
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        if (runtime.psk.isEmpty()) layout.addView(keys)
+        else layout.settingsGroup(if (guest) "Watch or phone key" else "Owner key", "Change or recover a saved key", keys)
         if (!guest) {
-            layout.addView(sectionLabel("Device health"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-            layout.addView(primaryButton("Device health and BLE signal") {
-                settingsDialog.dismiss()
-                showDeviceHealth(profile)
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-            layout.addView(sectionLabel("Firmware updates"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-            layout.addView(firmwarePanel, LinearLayout.LayoutParams(-1, -2))
+            val firmware = section()
+            firmwarePanel.visibility = View.GONE
+            val checkFirmware = settingRow("Check for firmware updates") {}
+            checkFirmware.setOnClickListener {
+                if (!checkRequested) {
+                    checkRequested = true
+                    checkFirmware.visibility = View.GONE
+                    firmwarePanel.visibility = View.VISIBLE
+                    firmwarePanel.start()
+                    firmwareHealthFetch?.invoke()
+                }
+            }
+            firmware.addView(checkFirmware, LinearLayout.LayoutParams(-1, -2))
+            firmware.addView(firmwarePanel, LinearLayout.LayoutParams(-1, -2))
             if (profile.supportsBleOta) {
-                layout.addView(primaryButton("Update ESP firmware (.bin)") {
+                firmware.addView(settingRow("Update ESP firmware (.bin)") {
                     pendingFirmwareProfileId = profile.id
                     firmwarePickerActive = true
-                    // Saving device settings rebuilds the UI and BLE clients. Close
-                    // this dialog before OTA so its Save action cannot interrupt
-                    // firmware preparation or an active transfer.
+                    // Close settings before handing off to the file picker.
                     settingsDialog.dismiss()
                     firmwareFileLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
             }
+            layout.settingsGroup("Firmware updates", if (profile.supportsBleOta) "Check for updates or install a file" else "View ESPHome updates", firmware)
         }
-        layout.addView(primaryButton("Remove device") {
+        layout.addView(settingRow("Remove device") {
             AppAppearance.dialog(this)
                 .setTitle("Remove ${profile.displayName}?")
                 .setMessage("This removes its card, saved PSK, address, and per-device settings from this phone. It does not change the ESP.")
@@ -1542,40 +1565,60 @@ class MainActivity : ThemedActivity() {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         val newName = name.text.toString().trim()
                         val newAddress = configuredAddress.text.toString().trim().uppercase().ifEmpty { null }
-                        when {
-                            newName.isEmpty() -> name.error = "Name is required"
-                            newAddress == null && profiles.any { it.id != profile.id && it.type == profile.type } -> configuredAddress.error = "Address is required while another device uses this firmware type"
-                            newAddress != null && !newAddress.matches(Regex("[0-9A-F]{2}(:[0-9A-F]{2}){5}")) -> configuredAddress.error = "Use AA:BB:CC:DD:EE:FF"
-                            newAddress != null && profiles.any { it.id != profile.id && (it.defaultAddress ?: runtimes[it.id]?.cachedAddress) == newAddress } -> configuredAddress.error = "That address is already configured"
-                            else -> {
-                                runtime.preferCached = cachedSwitch.isChecked
-                                store.put(profile.preferCachedStoreKey, runtime.preferCached.toString())
-                                runtime.autoConnect = autoConnectSwitch.isChecked
-                                store.put(profile.autoConnectStoreKey, runtime.autoConnect.toString())
-                                val requestLocationPermission = locationSwitch.isChecked && !hasLocationPermission()
-                                runtime.recordLocation = locationSwitch.isChecked && !requestLocationPermission
-                                store.put(profile.recordLocationStoreKey, runtime.recordLocation.toString())
-                                if (requestLocationPermission) pendingLocationDeviceId = profile.id
-                                dialog.dismiss()
-                                updateProfile(profile, newName, newAddress)
-                                if (requestLocationPermission) {
-                                    locationPermissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.ACCESS_FINE_LOCATION,
-                                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                                        ),
-                                    )
-                                }
-                                onSaved()
-                            }
+                        val issue = when {
+                            newName.isEmpty() -> name to "Name is required"
+                            newAddress == null && profiles.any { it.id != profile.id && it.type == profile.type } ->
+                                configuredAddress to "An address is required for multiple devices of the same type"
+                            newAddress != null && !android.bluetooth.BluetoothAdapter.checkBluetoothAddress(newAddress) ->
+                                configuredAddress to "Use AA:BB:CC:DD:EE:FF"
+                            newAddress != null && profiles.any { it.id != profile.id && (it.defaultAddress ?: runtimes[it.id]?.cachedAddress) == newAddress } ->
+                                configuredAddress to "That address is already configured"
+                            else -> null
                         }
+                        if (issue != null) {
+                            expandConnection()
+                            issue.first.error = issue.second
+                            issue.first.requestFocus()
+                            return@setOnClickListener
+                        }
+                        if (newName == profile.displayName && newAddress == initialAddress &&
+                            runtime.preferCached == cachedSwitch.isChecked && runtime.autoConnect == autoConnectSwitch.isChecked &&
+                            runtime.recordLocation == locationSwitch.isChecked) {
+                            dialog.dismiss()
+                            return@setOnClickListener
+                        }
+                        val connectionChanged = initialAddress != newAddress || runtime.preferCached != cachedSwitch.isChecked
+                        val startAutomatic = !runtime.autoConnect && autoConnectSwitch.isChecked
+                        runtime.preferCached = cachedSwitch.isChecked
+                        store.put(profile.preferCachedStoreKey, runtime.preferCached.toString())
+                        runtime.autoConnect = autoConnectSwitch.isChecked
+                        store.put(profile.autoConnectStoreKey, runtime.autoConnect.toString())
+                        val requestLocationPermission = locationSwitch.isChecked && !hasLocationPermission()
+                        runtime.recordLocation = locationSwitch.isChecked && !requestLocationPermission
+                        store.put(profile.recordLocationStoreKey, runtime.recordLocation.toString())
+                        if (requestLocationPermission) pendingLocationDeviceId = profile.id
+                        dialog.dismiss()
+                        // Displaying a learned address does not pin it on an unchanged save.
+                        val target = if (newAddress == initialAddress) profile.defaultAddress else newAddress
+                        val updated = profile.copy(displayName = newName, defaultAddress = target)
+                        if (updated != profile || connectionChanged) updateProfile(profile, updated, connectionChanged)
+                        if (runtime.autoConnect && (connectionChanged || startAutomatic)) ensureClient(updated)
+                        updateDeviceView(profile.id)
+                        if (requestLocationPermission) {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ),
+                            )
+                        }
+                        onSaved()
                     }
                 }
                 dialog.show()
                 if (guest) return@also
-                firmwarePanel.start()
                 firmwareHealthFetch = {
-                    if (dialog.isShowing && appForeground && runtime.ready && !hasPendingOperations && !settingsHealthStarted) {
+                    if (checkRequested && dialog.isShowing && appForeground && runtime.ready && !hasPendingOperations && !settingsHealthStarted) {
                         settingsHealthStarted = true; settingsHealthPending = true
                         clients[profile.id]?.requestDeviceHealth { snapshot, _ ->
                             settingsHealthPending = false
@@ -1586,7 +1629,6 @@ class MainActivity : ThemedActivity() {
                         }
                     }
                 }
-                firmwareHealthFetch?.invoke()
             }
     }
 
@@ -1760,24 +1802,28 @@ class MainActivity : ThemedActivity() {
             }
     }
 
-    private fun updateProfile(profile: BleDeviceProfile, name: String, address: String?) {
-        val index = profiles.indexOfFirst { it.id == profile.id }
+    private fun updateProfile(profile: BleDeviceProfile, updated: BleDeviceProfile, connectionChanged: Boolean) {
+        val index = profiles.indexOf(profile)
         if (index < 0) return
-        WidgetPressService.releaseIdleConnection(profile.id)
-        val updated = profile.copy(displayName = name, defaultAddress = address)
-        if (profile.defaultAddress != address) lastDeviceHealth.remove(profile.id)
-        profiles[index] = updated
-        runtimes.getValue(profile.id).apply {
-            if (address != null) {
-                cachedAddress = address
-                store.put(profile.addressStoreKey, address)
-            } else if (!preferCached) {
-                cachedAddress = null
+        if (connectionChanged) {
+            WidgetPressService.releaseIdleConnection(profile.id)
+            stopClient(profile.id)
+            lastDeviceHealth.remove(profile.id)
+            val runtime = runtimes.getValue(profile.id)
+            if (updated.defaultAddress != null) {
+                runtime.cachedAddress = updated.defaultAddress
+                store.put(profile.addressStoreKey, updated.defaultAddress)
+            } else if (profile.defaultAddress != null || !runtime.preferCached) {
+                runtime.cachedAddress = null
                 store.remove(profile.addressStoreKey)
             }
         }
+        profiles[index] = updated
         profileRepository.save(profiles)
-        rebuildUi()
+        PressWidgetProvider.refreshAll(this)
+        setContentView(buildUi())
+        showLock(!authenticated)
+        updateAllDeviceViews()
     }
 
     private fun removeDevice(profile: BleDeviceProfile) {
@@ -1836,16 +1882,22 @@ class MainActivity : ThemedActivity() {
             store.put(BackgroundConnectionDuration.STORE_KEY, selectedDuration.name)
             store.put(PressConnectionTimeout.STORE_KEY, selectedPressTimeout.toString())
         }
+        options.addView(sectionLabel("Security"))
         options.addView(authSwitch)
         options.addView(sectionLabel("Appearance"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        options.addView(primaryButton("Theme and accent colour") {
+        options.addView(settingRow("Theme and accent colour") {
             persistSettings()
             settingsDialog.dismiss()
             showAppearanceSettings()
         }, LinearLayout.LayoutParams(-1, -2))
         options.addView(sectionLabel("Connection"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        options.addView(settingRow("Connect when car radio disconnects", radioHint()) {
+            persistSettings()
+            settingsDialog.dismiss()
+            openRadioSetup()
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         lateinit var durationButton: Button
-        durationButton = primaryButton("Background connections: ${selectedDuration.label}") {
+        durationButton = settingRow("Background connections: ${selectedDuration.label}") {
             val choices = BackgroundConnectionDuration.entries
             AppAppearance.dialog(this)
                 .setTitle("Background connection duration")
@@ -1864,43 +1916,36 @@ class MainActivity : ThemedActivity() {
                 .show()
         }
         options.addView(durationButton, LinearLayout.LayoutParams(-1, -2))
-        options.addView(text("Applies after leaving the app, after each confirmed widget press, and from a selected car radio disconnect. Shorter durations reduce background Bluetooth use. An operation already in progress is allowed to finish.", 12f, false),
+        options.addView(text("Keeps Bluetooth connected after leaving the app, a widget press or a radio disconnect.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         lateinit var pressTimeoutButton: Button
-        pressTimeoutButton = primaryButton("Queued press timeout: ${DurationInput.label(selectedPressTimeout)}") {
+        pressTimeoutButton = settingRow("Queued press timeout: ${DurationInput.label(selectedPressTimeout)}") {
             showDurationEditor("Queued press connection timeout", selectedPressTimeout, 10) {
                 selectedPressTimeout = it
                 pressTimeoutButton.text = "Queued press timeout: ${DurationInput.label(it)}"
             }
         }
         options.addView(pressTimeoutButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        options.addView(text("How long a new app or widget press may wait to connect. Expiry cancels an unsent press. Active requests keep the duration they started with.", 12f, false),
+        options.addView(text("Cancels a queued press if the device takes too long to connect.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        options.addView(primaryButton("Car radio connection preparation") {
-            persistSettings()
-            settingsDialog.dismiss()
-            authenticate("Authenticate to configure car radio automation") { ok ->
-                if (ok) startActivity(Intent(this, RadioPreparationActivity::class.java))
-            }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         options.addView(sectionLabel("Devices"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        options.addView(primaryButton("Add device") {
+        options.addView(settingRow("Add device") {
             persistSettings()
             settingsDialog.dismiss()
             showAddDevice()
         }, LinearLayout.LayoutParams(-1, -2))
         options.addView(sectionLabel("Privacy and support"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        options.addView(primaryButton("Connection notifications") { showConnectionNotifications() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        options.addView(primaryButton("Privacy policy") { showPrivacyPolicy() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        options.addView(primaryButton("Contact support") {
+        options.addView(settingRow("Connection notifications") { showConnectionNotifications() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        options.addView(settingRow("Privacy policy") { showPrivacyPolicy() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        options.addView(settingRow("Contact support") {
             runCatching {
                 startActivity(Intent(Intent.ACTION_SENDTO, "mailto:info@6675162.xyz".toUri())
                     .putExtra(Intent.EXTRA_SUBJECT, "Remote Key support"))
             }.onFailure { toast("Email info@6675162.xyz for support") }
         }, LinearLayout.LayoutParams(-1, -2))
-        options.addView(primaryButton("Copy support summary") { copySupportSummary() },
+        options.addView(settingRow("Copy support summary") { copySupportSummary() },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        options.addView(text("Includes versions, Bluetooth state and the last Device health signal readings, labelled with their age. No keys, device names, addresses, locations or logs.", 12f, false),
+        options.addView(text("Includes versions and signal readings. Excludes keys, addresses and logs.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         options.addView(sectionLabel("About"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
         options.addView(text("App version: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", 14f, false).apply {
@@ -2210,6 +2255,58 @@ class MainActivity : ThemedActivity() {
             vibrator.vibrate(VibrationEffect.createWaveform(timings, intArrayOf(0, 255, 0, 255), -1))
         } else {
             vibrator.vibrate(timings, -1)
+        }
+    }
+
+    private fun settingRow(label: String, detail: String? = null, action: () -> Unit) =
+        primaryButton(label, action).apply {
+            val tint = if (label == "Remove device") colors.error else colors.accent
+            val fill = androidx.core.graphics.ColorUtils.blendARGB(colors.surface, tint, 0.065f)
+            background = android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(tint, 44)),
+                rounded(fill, 14f), null)
+            setTextColor(if (label == "Remove device") colors.error else colors.text)
+            textSize = 15f
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(14), dp(12))
+            if (detail != null) {
+                val content = android.text.SpannableString("$label\n$detail")
+                content.setSpan(android.text.style.RelativeSizeSpan(0.85f), label.length + 1, content.length, 0)
+                content.setSpan(android.text.style.ForegroundColorSpan(colors.secondary), label.length + 1, content.length, 0)
+                text = content
+            }
+            val arrow = getDrawable(R.drawable.ic_settings_arrow)?.mutate()?.apply { setTint(tint) }
+            setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, arrow, null)
+            compoundDrawablePadding = dp(8)
+        }
+
+    private fun LinearLayout.settingsGroup(label: String, detail: String, content: LinearLayout): () -> Unit {
+        val toggle = settingRow(label, detail) {}
+        fun expand(open: Boolean) {
+            content.visibility = if (open) View.VISIBLE else View.GONE
+            toggle.compoundDrawablesRelative[2]?.level = if (open) 10000 else 0
+            toggle.contentDescription = "$label, $detail, " + if (open) "expanded" else "collapsed"
+        }
+        expand(false)
+        toggle.setOnClickListener { expand(content.visibility != View.VISIBLE) }
+        addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        addView(content, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        return { expand(true) }
+    }
+
+    private fun radioHint(profile: BleDeviceProfile? = null): String {
+        val config = RadioPreparationSettings(store).config()
+        if (config == null || (profile != null && profile.id != config.profileId))
+            return "Prepare the connection without pressing."
+        val duration = BackgroundConnectionDuration.fromSaved(store.get(BackgroundConnectionDuration.STORE_KEY))
+        return if (duration == BackgroundConnectionDuration.OFF) "Paused · Background connections are off"
+            else "${config.radioName} · ${duration.label}"
+    }
+
+    private fun openRadioSetup(profile: BleDeviceProfile? = null) {
+        authenticate("Authenticate to configure car radio automation") { ok ->
+            if (ok) startActivity(Intent(this, RadioPreparationActivity::class.java)
+                .putExtra(RadioPreparationActivity.EXTRA_PROFILE, profile?.id))
         }
     }
 

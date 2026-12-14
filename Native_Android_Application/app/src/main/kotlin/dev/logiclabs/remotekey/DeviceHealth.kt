@@ -13,6 +13,26 @@ data class DeviceHealth(
     val advertisingTxDbm: Int? = null, val connectionTxDbm: Int? = null,
     val powerMode: String = "fixed", val connectionPowerHeldHigh: Boolean = false,
 ) {
+    internal val ota get() = when (otaState) {
+        "valid" -> "Validated"
+        "pending" -> "Checking BLE health — refresh after one minute"
+        "initial" -> "Initial / USB installation"
+        else -> "Unknown"
+    }
+    internal val reset get() = when (resetReason) {
+        "ota_update" -> "Firmware update"
+        "scheduled_idle" -> "Scheduled restart while idle"
+        "scheduled_daily" -> "Scheduled daily restart"
+        "power_on" -> "Power on"
+        "brownout" -> "Brownout / low supply voltage"
+        "ble_host_reset" -> "BLE host reset"
+        "ble_host_exit" -> "BLE host stopped"
+        "ble_host_stall" -> "BLE host stopped responding"
+        "advertising_failure" -> "Advertising recovery failed"
+        "ota_health_failure" -> "OTA health check failed"
+        else -> resetReason.replace('_', ' ')
+    }
+
     fun display(): String {
         val signal = "BLE signal strength\n" +
             "At phone (ESP → phone): ${phoneRssi?.let { "$it dBm" } ?: "Unavailable"}\n" +
@@ -21,25 +41,6 @@ data class DeviceHealth(
         if (!hasFirmwareHealth) return "$signal" +
             (if (firmware.isNotEmpty()) "\n\nFirmware: $firmware\nBuild: $build" else "") +
             "\n\nDetailed ESP health is not supported by this firmware. Tap Refresh for a new phone signal reading."
-        val ota = when (otaState) {
-            "valid" -> "Validated"
-            "pending" -> "Checking BLE health — refresh after one minute"
-            "initial" -> "Initial / USB installation"
-            else -> "Unknown"
-        }
-        val reset = when (resetReason) {
-            "ota_update" -> "Firmware update"
-            "scheduled_idle" -> "Scheduled restart while idle"
-            "scheduled_daily" -> "Scheduled daily restart"
-            "power_on" -> "Power on"
-            "brownout" -> "Brownout / low supply voltage"
-            "ble_host_reset" -> "BLE host reset"
-            "ble_host_exit" -> "BLE host stopped"
-            "ble_host_stall" -> "BLE host stopped responding"
-            "advertising_failure" -> "Advertising recovery failed"
-            "ota_health_failure" -> "OTA health check failed"
-            else -> resetReason.replace('_', ' ')
-        }
         val advertising = radio?.let { settings ->
             val power = settings.txPowerDbm?.let { recent ->
                 val targets = settings.idleTxPowerDbm?.let { idle ->

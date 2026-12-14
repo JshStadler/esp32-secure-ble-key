@@ -111,7 +111,48 @@ class AppAppearanceTest {
                 val normal = MainActivity::class.java.getDeclaredMethod("buildUi").apply { isAccessible = true }.invoke(activity) as View
                 activity.setContentView(normal)
                 render(normal, "remotes-$dark")
+                MainActivity::class.java.getDeclaredMethod("showDeviceSettings", BleDeviceProfile::class.java,
+                    kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }
+                    .invoke(activity, BleDeviceProfiles.CAR, {})
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+                val deviceSettings = ShadowAlertDialog.getLatestAlertDialog()
+                render(deviceSettings.window!!.decorView, "device-settings-$dark")
+                val rows = children(deviceSettings.window!!.decorView).filterIsInstance<android.widget.Button>()
+                assertTrue(rows.any { it.text.startsWith("Connect when car radio disconnects") })
+                val group = rows.single { it.text.startsWith("Name and Bluetooth") }
+                group.performClick()
+                assertTrue(group.contentDescription.endsWith("expanded"))
+                group.performClick()
+                assertTrue(group.contentDescription.endsWith("collapsed"))
+                val generations = field("clientGenerations").get(activity) as Map<*, *>
+                val before = generations.toMap()
+                deviceSettings.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertFalse(deviceSettings.isShowing)
+                assertEquals(before, generations)
+                assertTrue(field("lastDeviceHealth").get(activity).let { (it as Map<*, *>).isEmpty() })
+                val snapshot = DeviceHealth("3.4.0", "abcdef123456", "6.0.1", 3017, "ota_update", "valid",
+                    223232, 221184, 1, 0, 0, RadioSettings(80, 160, 320, 640, 120, 9, 3), "recent",
+                    -77, -84, advertisingTxDbm = 9, connectionTxDbm = 9, connectionPowerHeldHigh = true)
+                val details = snapshot.summary(AppAppearance.colors(activity))
+                assertTrue(details.contains("200-400 ms"))
+                assertTrue(details.contains("3 dBm"))
                 val access = field("accessPanel").get(activity) as AccessPanel
+                var attempts = 0
+                var readyForOwner = false
+                access.manage(BleDeviceProfiles.CAR) { _, _ ->
+                    if (readyForOwner) attempts++
+                    readyForOwner
+                }
+                readyForOwner = true
+                access.connectionReady()
+                access.connectionReady()
+                assertEquals(1, attempts)
+                access.close()
+                access.manage(BleDeviceProfiles.CAR) { _, _ -> attempts++; false }
+                access.close()
+                access.connectionReady()
+                assertEquals(2, attempts)
                 access.manage(BleDeviceProfiles.CAR) { change, done ->
                     assertEquals(AccessProtocol.LIST, change.op)
                     done(AccessProtocol.Directory(9, listOf(
@@ -120,8 +161,10 @@ class AppAppearanceTest {
                         AccessProtocol.Entry(3, 2, "Spare watch", null),
                         AccessProtocol.Entry(4, 3, "Guest phone", null),
                     )), null)
+                    true
                 }
                 val panel = ShadowAlertDialog.getLatestAlertDialog()
+                assertEquals(0, panel.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
                 render(panel.window!!.decorView, "access-$dark")
                 assertTrue(children(panel.window!!.decorView).filterIsInstance<TextView>().any {
                     it.text.contains("Pending approval")

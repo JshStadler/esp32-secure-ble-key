@@ -24,11 +24,13 @@ class LostReceiptTest {
     @Implements(BluetoothGatt::class)
     class Gatt : ShadowBluetoothGatt() {
         var mtuLimit = 517
+        var dropChallenge = false
         @Implementation
         override fun requestMtu(mtu: Int) = super.requestMtu(minOf(mtu, mtuLimit))
 
         @Implementation
         fun readCharacteristic(c: BluetoothGattCharacteristic): Boolean {
+            if (dropChallenge && c.uuid == BleDeviceProfiles.GATE.challengeUuid) return true
             if (c.uuid == BleDeviceProfiles.GATE.statusUuid || c.uuid.toString().endsWith("789d")) {
                 android.os.Handler(Looper.getMainLooper()).postDelayed({ readIncomingCharacteristic(c) }, 30)
                 return true
@@ -122,6 +124,42 @@ class LostReceiptTest {
     }
     private fun BleCarKeyClient.link() = BleCarKeyClient::class.java.getDeclaredField("gatt")
         .apply { isAccessible = true }.get(this) as BluetoothGatt
+
+    @Test fun approvedWatchSurvivesLostNextChallengeWithoutReplayingGrant() {
+        val client = client()
+        try {
+            client.start(key, address, true)
+            val gate = Gate(client.link(), 10)
+            gate.capture(6)
+            advance(40)
+            val transport = shadowOf(gate.link) as Gatt
+            transport.dropChallenge = true
+            val change = AccessProtocol.Change(AccessProtocol.GRANT, 1, 16, "Joshua-Watch",
+                AccessProtocol.credential(1, "a".repeat(32)))
+            val confirmations = mutableListOf<String?>()
+            client.manage(change) { list, _ -> confirmations.add(list?.entries?.single()?.name) }
+            advance(5)
+            val packet = requireNotNull(transport.latestWrittenBytes)
+            val derived = CarKeyProtocol.hmac("RK-ACCESS-1-REPLY\u0000gate-main\u0000".toByteArray() +
+                gate.nonce.value + packet.copyOf(12), key)
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            val iv = ByteArray(12) { it.toByte() }
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(derived, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, iv))
+            cipher.updateAAD(packet)
+            gate.access.value = iv + cipher.doFinal(ByteArray(405).apply {
+                this[1] = 17
+                this[5] = 1
+                change.name.toByteArray().copyInto(this, 6)
+            })
+            advance(40)
+            assertEquals(listOf("Joshua-Watch"), confirmations)
+            assertFalse(client.readyForRequest)
+            advance(6100)
+            assertEquals(listOf("Joshua-Watch"), confirmations)
+            assertFalse(client.readyForRequest)
+        } finally { client.stop() }
+    }
 
     @Test fun onlyOwnerCanReadDirectoryAndChallengeIsRefreshedAfterManagement() {
         val client = client()

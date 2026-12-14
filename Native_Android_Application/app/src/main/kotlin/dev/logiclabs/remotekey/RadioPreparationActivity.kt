@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat
 
 /** User-approved radio association and explicit ESP selection. No command entry point. */
 class RadioPreparationActivity : ThemedActivity() {
+    companion object { const val EXTRA_PROFILE = "radio_profile" }
     private data class PairedRadio(val address: String, val name: String)
     private val store by lazy { SecureStore(this) }
     internal var settingsFactory: () -> RadioPreparationSettings = { RadioPreparationSettings(store) }
@@ -69,8 +70,8 @@ class RadioPreparationActivity : ThemedActivity() {
             view.setPadding(0, bars.top, 0, bars.bottom); insets
         }
         page.addView(button("Back") { finish() })
-        page.addView(text("Car radio connection preparation").apply { textSize = 22f })
-        page.addView(text("When your selected radio disconnects, Remote Key can connect to your selected standalone ESP in the background. This never queues or sends a button press. Android will ask you to approve the radio association."))
+        page.addView(text("Connect after radio disconnect").apply { textSize = 22f })
+        page.addView(text("When you leave the car, Remote Key connects to the selected device in the background. You still press the button yourself."))
         setContentView(root)
         if (Build.VERSION.SDK_INT < 33 || !packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)) {
             page.addView(text("This feature requires Android 13 or later and Android companion-device support.")); return
@@ -129,7 +130,7 @@ class RadioPreparationActivity : ThemedActivity() {
         val espPicker = Spinner(this).apply {
             contentDescription = "Standalone ESP"
             this.adapter = ArrayAdapter(this@RadioPreparationActivity, android.R.layout.simple_spinner_dropdown_item, profiles.map { it.displayName })
-            setSelection(profiles.indexOfFirst { it.id == current?.profileId }.coerceAtLeast(0))
+            setSelection(profiles.indexOfFirst { it.id == (intent.getStringExtra(EXTRA_PROFILE) ?: current?.profileId) }.coerceAtLeast(0))
         }.also(page::addView)
         enable = button("Select radio and enable") {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
