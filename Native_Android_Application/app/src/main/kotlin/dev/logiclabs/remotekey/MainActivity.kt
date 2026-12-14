@@ -1280,7 +1280,10 @@ class MainActivity : ThemedActivity() {
             layout.addView(sectionLabel(label))
             return Spinner(this).apply {
                 adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                    RadioSettings.TX_POWER_LEVELS.map { if (it == 3) "+3 dBm (default)" else "${if (it > 0) "+" else ""}$it dBm" })
+                    RadioSettings.TX_POWER_LEVELS.map {
+                        val level = "${if (it > 0) "+" else ""}$it dBm"
+                        if (it == RadioSettings.DEFAULT_POWER_DBM) "$level (default)" else level
+                    })
                 setSelection(RadioSettings.TX_POWER_LEVELS.indexOf(initial))
                 layout.addView(this, LinearLayout.LayoutParams(-1, -2))
             }
@@ -1293,7 +1296,7 @@ class MainActivity : ThemedActivity() {
             power == null -> "Transmit power control requires standalone ESP firmware v2.8.8 or later."
             idlePower == null -> "This firmware uses one fixed power level. Update to v2.8.10 for connected/recent and inactive advertising power."
             !connectionsStayHigh -> "Update the standalone ESP firmware to v2.8.10 to keep connected links at high power. This older firmware also lowers connection power after inactivity."
-            else -> "Inactive power affects discovery and gate presence. For a range test, set it to the recent power and leave both intervals unchanged. Higher power uses more energy."
+            else -> "Both power levels default to +${RadioSettings.DEFAULT_POWER_DBM} dBm for range. After inactivity, advertising slows down. Lowering inactive power can reduce how often the gate detects the car."
         }, 13f, false).apply { setTextColor(colors.secondary) })
         layout.addView(text("Enter 20–2000 ms as a number or range (50-100). Use multiples of 0.625 ms. The inactive interval must be at least as long. The timer accepts 5–3600 seconds. Changes persist on the ESP.", 13f, false).apply {
             setTextColor(colors.secondary)
@@ -1318,8 +1321,9 @@ class MainActivity : ThemedActivity() {
             recent.setText(RadioSettings.DEFAULT.recentText())
             inactive.setText(RadioSettings.DEFAULT.inactiveText())
             seconds.setText(RadioSettings.DEFAULT.idleSeconds.toString())
-            power?.setSelection(RadioSettings.TX_POWER_LEVELS.indexOf(3))
-            idlePower?.setSelection(RadioSettings.TX_POWER_LEVELS.indexOf(3))
+            val defaultPower = RadioSettings.TX_POWER_LEVELS.indexOf(RadioSettings.DEFAULT_POWER_DBM)
+            power?.setSelection(defaultPower)
+            idlePower?.setSelection(defaultPower)
             status.text = "Defaults selected. Tap Save to ESP to apply."
         }
         save.setOnClickListener {

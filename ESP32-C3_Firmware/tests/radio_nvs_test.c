@@ -38,6 +38,9 @@ static int nvs_commit(nvs_handle_t h) {
 
 int main(void) {
     const radio_config_t defaults = RADIO_DEFAULTS;
+    load_radio_config();
+    assert(!radio_config_persisted && writes == 0);
+    assert(radio_config.tx_power_dbm == 9 && radio_config.idle_tx_power_dbm == 9);
     radio_config_t requested = {160, 160, 1600, 3200, 10, 9, -3};
     legacy[0] = 1; radio_config_encode(legacy + 1, &requested); have_legacy = true;
     load_radio_config();
@@ -67,14 +70,14 @@ int main(void) {
     get_error = 4; load_radio_config(); assert(radio_config.idle_seconds == 60); get_error = 0;
     open_error = 4; load_radio_config(); assert(!save_radio_config(&requested)); open_error = 0;
     set_error = 4; assert(!save_radio_config(&requested)); set_error = 0;
-    assert(radio_config.idle_seconds == 60 && radio_config.tx_power_dbm == 3);
+    assert(radio_config.idle_seconds == 60 && radio_config.tx_power_dbm == 9);
     commit_error = 4; assert(!save_radio_config(&requested)); commit_error = 0;
-    assert(radio_config.idle_seconds == 60 && radio_config.tx_power_dbm == 3);
+    assert(radio_config.idle_seconds == 60 && radio_config.tx_power_dbm == 9);
     assert(save_radio_config(&requested)); assert(radio_config.idle_tx_power_dbm == -3);
     radio_config = defaults; load_radio_config(); assert(radio_config.idle_tx_power_dbm == -3);
     requested.idle_tx_power_dbm = 10; assert(!save_radio_config(&requested));
     radio_config = defaults; radio_config_persisted = false;
     assert(save_radio_config(&defaults));
-    radio_config = requested; load_radio_config(); assert(radio_config.idle_tx_power_dbm == 3);
+    radio_config = requested; load_radio_config(); assert(radio_config.idle_tx_power_dbm == 9);
     return 0;
 }

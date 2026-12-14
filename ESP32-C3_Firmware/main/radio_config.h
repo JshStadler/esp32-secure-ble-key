@@ -21,7 +21,7 @@ typedef struct {
     int8_t tx_power_dbm, idle_tx_power_dbm;
 } radio_config_t;
 
-#define RADIO_DEFAULTS {80, 160, 320, 640, 60, 3, 3}
+#define RADIO_DEFAULTS {80, 160, 320, 640, 60, 9, 9}
 
 static inline bool radio_tx_valid(int dbm) {
     return dbm >= -12 && dbm <= 9 && dbm % 3 == 0;
@@ -44,6 +44,7 @@ static inline void radio_config_encode(uint8_t out[RADIO_CONFIG_SIZE], const rad
 static inline bool radio_config_decode(radio_config_t *c, const uint8_t in[RADIO_CONFIG_SIZE]) {
     uint16_t v[5];
     for (unsigned i = 0; i < 5; i++) v[i] = in[i * 2] | ((uint16_t)in[i * 2 + 1] << 8);
+    // Preserve the historical fixed power of timing-only radio1 records.
     *c = (radio_config_t){v[0], v[1], v[2], v[3], v[4], 3, 3};
     return radio_config_valid(c);
 }

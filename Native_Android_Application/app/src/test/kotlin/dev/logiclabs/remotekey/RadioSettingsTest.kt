@@ -4,11 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RadioSettingsTest {
+    private val timingOnly = RadioSettings(80, 160, 320, 640, 60)
+
+    @Test fun defaultsKeepFullPowerAfterInactivity() {
+        val defaults = RadioSettings.DEFAULT
+        assertEquals(timingOnly.copy(txPowerDbm = 9, idleTxPowerDbm = 9), defaults)
+        assertTrue(RadioSettings.DEFAULT_POWER_DBM in RadioSettings.TX_POWER_LEVELS)
+        assertArrayEquals(timingOnly.encode() + byteArrayOf(9, 9), defaults.encode())
+    }
+
     @Test fun preservesExistingDefaultsAndExactBleUnits() {
-        assertEquals(RadioSettings.DEFAULT, RadioSettings.fromInput("50-100", "200-400", "60"))
-        assertEquals("50-100", RadioSettings.DEFAULT.recentText())
-        assertEquals("200-400", RadioSettings.DEFAULT.inactiveText())
-        assertArrayEquals(byteArrayOf(80, 0, -96, 0, 64, 1, -128, 2, 60, 0), RadioSettings.DEFAULT.encode())
+        assertEquals(timingOnly, RadioSettings.fromInput("50-100", "200-400", "60"))
+        assertEquals("50-100", timingOnly.recentText())
+        assertEquals("200-400", timingOnly.inactiveText())
+        assertArrayEquals(byteArrayOf(80, 0, -96, 0, 64, 1, -128, 2, 60, 0), timingOnly.encode())
         assertEquals(33, RadioSettings.fromInput("20.625", "2000", "5").fastMin)
     }
     @Test fun supportsFixedIntervalsAndLimits() {
@@ -28,24 +37,24 @@ class RadioSettingsTest {
     }
     @Test fun authenticatesExactSettingsAndFreshNonce() {
         val nonce = ByteArray(16) { it.toByte() }
-        val packet = RadioSettings.DEFAULT.packet(nonce, "test-key")
+        val packet = timingOnly.packet(nonce, "test-key")
         assertEquals(43, packet.size)
         assertEquals(4.toByte(), packet[0])
-        assertArrayEquals(RadioSettings.DEFAULT.encode(), packet.copyOfRange(1, 11))
-        assertFalse(packet.contentEquals(RadioSettings.DEFAULT.copy(idleSeconds = 120).packet(nonce, "test-key")))
-        assertFalse(packet.contentEquals(RadioSettings.DEFAULT.packet(ByteArray(16), "test-key")))
-        assertFalse(packet.contentEquals(RadioSettings.DEFAULT.packet(nonce, "other-key")))
+        assertArrayEquals(timingOnly.encode(), packet.copyOfRange(1, 11))
+        assertFalse(packet.contentEquals(timingOnly.copy(idleSeconds = 120).packet(nonce, "test-key")))
+        assertFalse(packet.contentEquals(timingOnly.packet(ByteArray(16), "test-key")))
+        assertFalse(packet.contentEquals(timingOnly.packet(nonce, "other-key")))
         val transcript = "BLEKEY-RADIO1\u0000car-main\u0000".toByteArray() + nonce + packet.copyOfRange(1, 11)
         assertEquals(49, transcript.size)
         assertArrayEquals(CarKeyProtocol.hmac(transcript, "test-key"), packet.copyOfRange(11, 43))
         // Independently calculated with Python's hmac/struct implementations.
         assertEquals("864d65c712232ba2baf4ac0b64dd7924c1321b428ceeaf471118fef5aec2016e",
             packet.copyOfRange(11, 43).joinToString("") { "%02x".format(it) })
-        assertTrue(runCatching { RadioSettings.DEFAULT.packet(ByteArray(15), "test-key") }.isFailure)
+        assertTrue(runCatching { timingOnly.packet(ByteArray(15), "test-key") }.isFailure)
     }
     @Test fun powerUsesVersionedFullMacAndSignedByteWithoutChangingLegacyPackets() {
         val nonce = ByteArray(16) { it.toByte() }
-        val settings = RadioSettings.DEFAULT.copy(txPowerDbm = -12)
+        val settings = timingOnly.copy(txPowerDbm = -12)
         val packet = settings.packet(nonce, "test-key")
         assertEquals(44, packet.size)
         assertEquals(5.toByte(), packet[0])
@@ -62,7 +71,7 @@ class RadioSettingsTest {
     }
 
     @Test fun dualPowerAuthenticatesBothTargetsAndRetainsOlderWireVersions() {
-        val settings = RadioSettings.DEFAULT.copy(txPowerDbm = 9, idleTxPowerDbm = -3)
+        val settings = timingOnly.copy(txPowerDbm = 9, idleTxPowerDbm = -3)
         val nonce = ByteArray(16) { it.toByte() }
         val packet = settings.packet(nonce, "test-key")
         assertTrue(settings.valid())
@@ -78,18 +87,18 @@ class RadioSettingsTest {
         assertFalse(packet.contentEquals(settings.packet(ByteArray(16), "test-key")))
         assertEquals(2, settings.copy(idleTxPowerDbm = null).wireVersion)
         assertEquals(47, settings.copy(idleTxPowerDbm = null).minimumMtu)
-        assertEquals(1, RadioSettings.DEFAULT.wireVersion)
-        assertEquals(46, RadioSettings.DEFAULT.minimumMtu)
+        assertEquals(1, timingOnly.wireVersion)
+        assertEquals(46, timingOnly.minimumMtu)
     }
     @Test fun inactivePowerCannotExceedRecentPowerAndEqualPowerStaysValid() {
         RadioSettings.TX_POWER_LEVELS.forEach { recent ->
             RadioSettings.TX_POWER_LEVELS.forEach { idle ->
-                assertEquals(idle <= recent, RadioSettings.DEFAULT.copy(txPowerDbm = recent, idleTxPowerDbm = idle).valid())
+                assertEquals(idle <= recent, timingOnly.copy(txPowerDbm = recent, idleTxPowerDbm = idle).valid())
             }
         }
-        assertFalse(RadioSettings.DEFAULT.copy(idleTxPowerDbm = 3).valid())
-        assertFalse(RadioSettings.DEFAULT.copy(txPowerDbm = 9, idleTxPowerDbm = 1).valid())
-        assertTrue(runCatching { RadioSettings.DEFAULT.copy(txPowerDbm = 3, idleTxPowerDbm = 9).encode() }.isFailure)
+        assertFalse(timingOnly.copy(idleTxPowerDbm = 3).valid())
+        assertFalse(timingOnly.copy(txPowerDbm = 9, idleTxPowerDbm = 1).valid())
+        assertTrue(runCatching { timingOnly.copy(txPowerDbm = 3, idleTxPowerDbm = 9).encode() }.isFailure)
     }
 
 }

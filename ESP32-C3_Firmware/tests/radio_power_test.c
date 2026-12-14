@@ -40,8 +40,8 @@ static void all(esp_power_level_t level) {
     for (unsigned i = 0; i < 5; ++i) assert(levels[i] == level);
 }
 int main(void) {
-    const radio_config_t previous = RADIO_DEFAULTS;
-    radio_config_t requested = previous; requested.tx_power_dbm = 9;
+    const radio_config_t previous = {80, 160, 320, 640, 60, 3, 3};
+    radio_config_t requested = RADIO_DEFAULTS;
     reset();
     assert(radio_power_update(&requested, &previous, previous.tx_power_dbm, handles, 3, save) == RADIO_UPDATE_OK);
     assert(saves == 1); all(ESP_PWR_LVL_P9);

@@ -302,11 +302,13 @@ artifacts. Keep the mapping file for each released build to decode obfuscated
 crash reports; the AAB also includes it for Google Play. Debug builds remain
 unobfuscated.
 
-### Standalone ESP radio settings (2.8.8)
+### Standalone ESP radio settings
 
-Open **Device health → Radio settings**. With standalone firmware 2.8.8, select
-transmit power from -12 to +9 dBm in 3 dB steps (default +3), alongside advertising
-intervals. Save authenticates and persists the complete configuration, applies
+Open **Device health → Radio settings**. Select power from -12 to +9 dBm in
+3 dB steps. From 3.4.2, **Restore defaults** selects +9 dBm for both power
+levels, 50–100 ms recent and 200–400 ms inactive intervals, and a 60-second
+timer. Opening this screen shows the ESP's saved settings. Tap **Save to ESP**
+to apply changes. Save authenticates and persists the complete configuration, applies
 power to advertising and active links, then explicitly reads health back.
 Device health distinguishes the saved target from the controller's actual
 advertising/connection settings. Earlier firmware retains interval controls.

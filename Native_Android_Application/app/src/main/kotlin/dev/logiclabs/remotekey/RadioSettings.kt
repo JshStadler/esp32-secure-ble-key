@@ -36,7 +36,8 @@ data class RadioSettings(val fastMin: Int, val fastMax: Int, val slowMin: Int,
 
     companion object {
         val TX_POWER_LEVELS = listOf(-12, -9, -6, -3, 0, 3, 6, 9)
-        val DEFAULT = RadioSettings(80, 160, 320, 640, 60)
+        const val DEFAULT_POWER_DBM = 9
+        val DEFAULT = RadioSettings(80, 160, 320, 640, 60, DEFAULT_POWER_DBM, DEFAULT_POWER_DBM)
         private fun ms(units: Int) = BigDecimal(units).multiply(BigDecimal("0.625")).stripTrailingZeros().toPlainString()
         private fun rangeText(min: Int, max: Int) = if (min == max) ms(min) else "${ms(min)}-${ms(max)}"
 

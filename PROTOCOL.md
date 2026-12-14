@@ -252,7 +252,7 @@ transcript = ASCII("BLEKEY-RADIO2") || 0x00 || ASCII("car-main") ||
 packet = 0x05 || config2 || HMAC-SHA256(PSK, transcript)  # 44 bytes, MTU >= 47
 ```
 
-Allowed power levels are -12, -9, -6, -3, 0, +3, +6 and +9 dBm; default +3.
+Allowed power levels are -12, -9, -6, -3, 0, +3, +6 and +9 dBm.
 The full MAC covers the signed power byte and fresh challenge. Authentication,
 nonce rotation, OTA exclusion, and failure limits are the same as radio1.
 Legacy radio1 writes preserve the current power target.
@@ -282,6 +282,8 @@ The existing 512-byte health limit is unchanged.
 ## Recent and inactive advertising power (radio3, v2.8.10)
 
 `radio3` adds a second signed power byte to radio2. No GATT handles change.
+From 3.4.2, the factory and Android reset defaults are +9 dBm for both targets.
+Existing stored settings still take precedence at boot.
 
 ```text
 config3 = config[10] || signed_int8(recent_tx_dbm) || signed_int8(idle_tx_dbm)

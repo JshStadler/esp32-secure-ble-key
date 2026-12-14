@@ -111,8 +111,8 @@ pio run -e esp32c3 -t upload
 
 1. **TX power API**: ESP-IDF uses `esp_ble_tx_power_set()` with enum levels
    (e.g. `ESP_PWR_LVL_P3` = 3 dBm). The exact dBm mapping is in
-   `esp_bt.h`. The firmware sets `ESP_PWR_LVL_P3` to match the Arduino
-   version's 3 dBm.
+   `esp_bt.h`. From 3.4.2, `RADIO_DEFAULTS` selects +9 dBm for both recent
+   and inactive operation. Valid saved radio settings take precedence.
 
 2. **MTU**: Set via `ble_att_set_preferred_mtu(185)` in the sync callback,
    matching the Arduino version's `NimBLEDevice::setMTU(185)`.

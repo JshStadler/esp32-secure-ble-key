@@ -16,7 +16,7 @@ int main(void) {
     assert(strstr(out, ",rssi=-67") != NULL);
     assert(strstr(out, "up=18446744073709551615,reset=brownout,ota=valid") != NULL);
     assert(strstr(out, "minheap=4294967295,links=3") != NULL);
-    assert(strstr(out, ",txdbm=3,txidle=3,txmode=recent,txadv=3,txconn=6") != NULL);
+    assert(strstr(out, ",txdbm=9,txidle=9,txmode=recent,txadv=3,txconn=6") != NULL);
     char short_out[8];
     assert(device_health_format(short_out, sizeof(short_out), &h) == n);
     assert(short_out[7] == '\0');

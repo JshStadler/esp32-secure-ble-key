@@ -28,7 +28,7 @@ for the order of operations, USB recovery, and first-time key setup.
   directly. Setup uses a 96-bit client proof and a 56-bit client challenge.
   Presses, queries and all replies retain 128-bit tags. See the
   [wire format](PROTOCOL.md#compact-commands).
-- Power, advertising and scanning settings are unchanged. Compare timings
+- From 3.4.2 the car defaults to +9 dBm even while inactive. Saved settings take priority. Compare timings
   and energy on hardware before drawing conclusions about speed or battery life.
 
 See the [3.1.1 review and remaining hardware checks](REVIEW_3_1_1.md).
@@ -139,9 +139,12 @@ The installed [3V31A-BUCK-REG converter](https://www.robotics.org.za/3V31A-BUCK-
 feeds the ESP's 3.3V rail directly. Firmware cannot determine its input current
 or car battery voltage from that regulated supply. No battery percentage or
 estimated current is displayed, and no manual measurements are needed to use
-the health view. Advertising intervals, TX power, and BLE sleep settings are
-unchanged by default. To tune advertising, use **Advertising** in the health
-view. Set the recent and inactive intervals (a fixed value or min-max range,
+the health view. To tune advertising, use **Device health → Radio settings**.
+With 3.4.2, fresh car installations and Android’s **Restore defaults** use
++9 dBm for connected links, recent advertising and inactive advertising.
+Advertising slows from 50–100 ms to 200–400 ms after 60 seconds. To keep a
+custom timer, change only the power selectors and tap **Save to ESP**.
+You can also set the recent and inactive intervals (a fixed value or min-max range,
 20-2000 ms) and the inactivity duration (5-3600 seconds), then **Save to ESP**.
 Values must use BLE's 0.625ms units; multiples of 5ms are easiest to enter.
 Settings persist in NVS and apply without rebooting or disconnecting existing
@@ -321,11 +324,7 @@ Key constants in `main/main.c`:
 | `DEBUG_LED_ENABLED` | undefined | Define to enable debug LED on button press |
 | `DEBUG_LED_GPIO` | `GPIO_NUM_8` | GPIO for debug LED (SuperMini onboard LED) |
 | `BLE_DEVICE_NAME` | `BLE-Device` | BLE advertised name |
-| `BLE_TX_POWER` | `3` | TX power in dBm |
-| `ADV_FAST_INTERVAL_MIN` | `80` | Fast advertising minimum (50 ms) |
-| `ADV_FAST_INTERVAL_MAX` | `160` | Fast advertising maximum (100 ms) |
-| `ADV_IDLE_INTERVAL_MIN` | `320` | Idle advertising minimum (200 ms) |
-| `ADV_IDLE_INTERVAL_MAX` | `640` | Idle advertising maximum (400 ms) |
+| `RADIO_DEFAULTS` in `main/radio_config.h` | `80, 160, 320, 640, 60, 9, 9` | Recent and inactive interval limits (0.625 ms units), timeout (seconds), recent and inactive power (dBm) |
 | `MAX_CONNECTIONS` | `3` | Simultaneous BLE connections |
 | `UNAUTH_TIMEOUT_SEC` | `20` | Absolute deadline to authenticate |
 | `AUTH_TIMEOUT_SEC` | `1800` | Authenticated inactivity timeout |
@@ -340,8 +339,8 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 ### 2.8.8 radio control and review
 
 The native Android app and standalone ESP firmware support authenticated transmit
-power selection through **Device health → Radio settings**. The default remains
-+3 dBm; selectable levels are -12 through +9 dBm in 3 dB steps. Health reports the
+power selection through **Device health → Radio settings**. Selectable levels range
+from -12 through +9 dBm in 3 dB steps. Health reports the
 saved target separately from the controller's advertising and connection power.
 The radio configuration settings also apply to version 3.
 

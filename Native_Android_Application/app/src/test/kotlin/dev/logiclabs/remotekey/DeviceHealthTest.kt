@@ -61,7 +61,7 @@ class DeviceHealthTest {
     @Test fun parsesAndValidatesAdvertisedRadioConfiguration() {
         val data = snapshot.replace("health1,", "health1,radio1,") +
             ",fastmin=80,fastmax=160,slowmin=320,slowmax=640,idlesec=60,advmode=inactive"
-        assertEquals(RadioSettings.DEFAULT, DeviceHealth.parse(data)!!.radio)
+        assertEquals(RadioSettings(80, 160, 320, 640, 60), DeviceHealth.parse(data)!!.radio)
         assertTrue(DeviceHealth.parse(data)!!.display().contains("Inactive: 200-400 ms"))
         assertEquals("inactive", DeviceHealth.parse(data)!!.advertisingMode)
         assertNull(DeviceHealth.parse(data.replace("slowmax=640", "slowmax=9999")))
