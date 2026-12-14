@@ -11,7 +11,7 @@ installations sharing a key.
 | Device | Service UUID | Binding | Result delivery |
 |---|---|---|---|
 | Car | `a1b2c3d4-e5f6-7890-abcd-ef1234567890` | `car-main` | Notification or read |
-| Gate | `b1b2c3d4-e5f6-7890-abcd-ef1234567890` | `gate-main` | Read |
+| Gate | `b1b2c3d4-e5f6-7890-abcd-ef1234567890` | `gate-live` or legacy `gate-main` | Read |
 
 The final byte identifies a characteristic within either service. On a new
 connection Android reads `97`, a fresh 16-byte challenge followed by the ASCII
@@ -20,7 +20,8 @@ directly from `91`. A reconnect recovering a press sends QUERY first.
 Slot 0 uses the owner PSK. Slots 1–16 select one active guest credential
 in constant time. The Garmin apps accept guest credentials only.
 
-All clients use one write with response on `92` per command. Android uses
+Each command uses one write with response. Use `9e` for [live Gate](#live-gate-status)
+and `92` for Car or older Gate sessions. Android uses
 the 33-byte request below at MTU 36 or above. Its PROVE and PRESS IDs are
 a slot byte and 15 independent random bytes. It reads `93` for Gate or
 subscribes to `93` on Car. A write callback cannot confirm the result.
@@ -79,6 +80,8 @@ body     = 00 || binding || 00 || op || id[16] || nonce[16]
 request  = op || id[16] || tag("BLEKEY-V3" || body)
 reply    = D3 || op || result || tag("BLEKEY-V3-ACK" || body || result)
 ```
+
+The table describes the low nibble for live Gate sessions and the entire byte otherwise.
 
 | Result | Meaning |
 |---|---|

@@ -133,15 +133,14 @@ more specific No Mains and Low Battery sequences are evaluated before the
 broader motion/pillar ranges. Decoder thresholds are substitutions at the top
 of the YAML so they can be tuned from real diagnostic pulse-rate logs.
 
-The same decoded state is available to the Android app through read-only API-v3
-characteristic `b1b2c3d4-e5f6-7890-abcd-ef123456789b`. It is not placed in the
-public advertisement: each BLE session must first authenticate successfully.
-The app reads it while connected and shows Open, Closed, Opening, Closing, or
-the relevant controller warning on that device card.
+Current Android and Garmin clients receive the state through the authenticated
+receipt and `9e` updates. Older Android clients can read the same decoded
+state on `b1b2c3d4-e5f6-7890-abcd-ef123456789b` after full-width authentication.
+Advertising contains no position or fault data.
 
 ## BLE signal readings
 
-Use **Device health and BLE signal** to see both directions in Remote Key 3.1.
+Use **Device health and BLE signal** to see both directions in Remote Key 3.5.
 
 The optional `signal1` capability uses characteristic
 `b1b2c3d4-e5f6-7890-abcd-ef123456789c`. Only an authenticated, non-closing session
@@ -183,7 +182,7 @@ reboots.
    Use USB only if the current node is not OTA-capable or recovery is needed.
 3. Confirm the ESP advertises gate service
    `b1b2c3d4-e5f6-7890-abcd-ef1234567890`.
-4. Connect with Remote Key 3.1 and verify it reaches `Ready`.
+4. Connect with Remote Key 3.5 and verify it reaches `Ready`.
 5. Press the app action once and confirm `relay_1` pulses for 300 ms.
 6. Install the API-v3 Garmin Gate app and repeat the test using the watch.
 7. Disconnect the Wi-Fi access point and confirm Android/watch BLE operation

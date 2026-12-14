@@ -7,8 +7,11 @@ without a cloud account. The car project does not control ignition.
 
 ## Live gate status in 3.5
 
-Install the [gate firmware](ESPHome_Gate_Firmware/README.md) first, then
-Android 3.5 and BLE Gate Key 3.5. Car firmware 3.4.x and BLE Car Key 3.3.x
+Install the [gate firmware](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/gate-v3.5.0)
+first, then [Android 3.5](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.0)
+and BLE Gate Key 3.5. Use the ZIP for a complete ESPHome project.
+Keep your private settings and follow the [gate installation guide](ESPHome_Gate_Firmware/README.md).
+Car firmware 3.4.x and BLE Car Key 3.3.x
 can stay installed. For a move from v2, read the [upgrade guide](UPGRADE_V3.md)
 before replacing any apps. Keep a physical remote available during setup.
 
@@ -233,11 +236,11 @@ Remote Key has no ads. Privacy and support: **info@6675162.xyz**. The
 [privacy policy](Native_Android_Application/app/src/main/res/raw/privacy_policy.html)
 is also available offline inside the app.
 
-Use the 3.1 APK or build it with JDK 17+ and Android SDK 36.
+Use the Play testing track for a Play installation. For local builds, use JDK 21 and Android SDK 36.
 
 ```powershell
 cd Native_Android_Application
-$env:JAVA_HOME = 'C:\path\to\jdk-17'
+$env:JAVA_HOME = 'C:\path\to\jdk-21'
 .\gradlew.bat assembleRelease
 ```
 
@@ -321,7 +324,7 @@ and the gate's reported BLE build, and correlate attempts with ESPHome logs.
 
 ## BLE service details
 
-See [API 3.1](PROTOCOL.md) for service UUIDs, the command format, receipt
+See [API 3.5](PROTOCOL.md) for service UUIDs, the command format, receipt
 recovery, and the separate radio, OTA and PSK update protocols.
 
 ## 🧰 Configuration
