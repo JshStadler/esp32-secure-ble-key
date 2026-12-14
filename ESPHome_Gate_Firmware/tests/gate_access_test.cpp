@@ -29,9 +29,8 @@ static void check_gate_stream() {
     auto wire = std::vector<uint8_t>{160,1,2,3,4,5,6,7,217,208,237,8,130,246,248,201,52,41,100,228};
     uint8_t packet[33]{}, nonce[16]{}, reply[19]{}, next[16]{};
     for (int i=0; i<16; ++i) nonce[i]=i+16;
-    key_history_t history{};
     const char *key = "RK01-0123456789abcdef0123456789abcdef";
-    assert(key_unpack(packet, wire.data(), wire.size(), false, 0, nonce, &history, 100));
+    assert(key_unpack(packet, wire.data(), wire.size(), false, 0, nonce, &rk_history, 100));
     assert(key_verify(gate_mac, key, "gate-live", packet, nonce));
     assert(!key_verify(gate_mac, key, "gate-main", packet, nonce));
     assert(key_reply(gate_mac, key, "gate-live", packet, nonce, 0x16, reply, next));
@@ -45,7 +44,6 @@ static void check_gate_stream() {
     assert(stream.frame(gate_mac,key,3) == opening);
     stream.serial=0xffffff;
     assert(stream.frame(gate_mac,key,1).empty());
-
 }
 
 int main() {
