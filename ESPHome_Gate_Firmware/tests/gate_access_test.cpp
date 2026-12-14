@@ -25,7 +25,7 @@ static void run(const std::string &packet, Result &root) {
 #include "gate_access_under_test.inc"
 }
 
-int main() {
+static void check_gate_stream() {
     auto wire = std::vector<uint8_t>{160,1,2,3,4,5,6,7,217,208,237,8,130,246,248,201,52,41,100,228};
     uint8_t packet[33]{}, nonce[16]{}, reply[19]{}, next[16]{};
     for (int i=0; i<16; ++i) nonce[i]=i+16;
@@ -46,6 +46,10 @@ int main() {
     stream.serial=0xffffff;
     assert(stream.frame(gate_mac,key,1).empty());
 
+}
+
+int main() {
+    check_gate_stream();
     rk_load();
     std::string packet;
     while (std::getline(std::cin, packet)) {
