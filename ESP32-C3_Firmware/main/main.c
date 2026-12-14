@@ -23,8 +23,7 @@
  *
  * BLE GATT Service:
  *   - Challenge characteristic (read/notify): 16-byte random nonce
- *   - Command characteristic (write): op + 16-byte ID + 16-byte tag
- *   - Command Pt1/Pt2 (write): split-write path for low-MTU clients
+ *   - Command characteristic (write): one 18, 20 or 33-byte frame
  *   - Status characteristic (read/notify): result of last command
  *   - PSK Update characteristic (write): change PSK (requires auth)
  *
@@ -229,16 +228,6 @@ static const ble_uuid128_t psk_update_uuid =
     UUID128_INIT(0x94,0x78,0x56,0x34,0x12,0xef,0xcd,0xab,
                  0x90,0x78,0xf6,0xe5,0xd4,0xc3,0xb2,0xa1);
 
-/* ...7895 */
-static const ble_uuid128_t command_pt1_uuid =
-    UUID128_INIT(0x95,0x78,0x56,0x34,0x12,0xef,0xcd,0xab,
-                 0x90,0x78,0xf6,0xe5,0xd4,0xc3,0xb2,0xa1);
-
-/* ...7896 */
-static const ble_uuid128_t command_pt2_uuid =
-    UUID128_INIT(0x96,0x78,0x56,0x34,0x12,0xef,0xcd,0xab,
-                 0x90,0x78,0xf6,0xe5,0xd4,0xc3,0xb2,0xa1);
-
 /* ...7897: stable device identity/capabilities */
 static const ble_uuid128_t identity_uuid =
     UUID128_INIT(0x97,0x78,0x56,0x34,0x12,0xef,0xcd,0xab,
@@ -298,6 +287,7 @@ typedef struct {
     uint16_t conn_handle;
     bool     in_use;
     bool     authenticated;
+    bool     compact;
     uint8_t  principal;
     bool     access_ready;
     uint8_t  access_reply[RK_RESPONSE];
@@ -314,17 +304,6 @@ typedef struct {
 static client_state_t clients[MAX_CONNECTIONS];
 static struct ble_npl_event receipt_button_event;
 static void receipt_button_complete(struct ble_npl_event *event);
-
-/* Split command buffer for low-MTU clients */
-typedef struct {
-    bool     has_part1;
-    uint8_t  cmd_type;
-    uint8_t  request_id[16];
-    uint16_t conn_handle;
-    int64_t  part1_time;  /* milliseconds from now_ms() */
-} split_cmd_state_t;
-
-static split_cmd_state_t split_cmds[MAX_CONNECTIONS];
 
 /* Track whether advertising is currently active */
 static bool adv_active = false;
@@ -674,23 +653,12 @@ static void log_client_state(const char *reason) {
                          clients[i].conn_handle,
                          clients[i].authenticated ? 1 : 0);
     }
-    LOG_I(TAG, "%s: active=%d adv=%d fast=%d split=%d %s",
+    LOG_I(TAG, "%s: active=%d adv=%d fast=%d %s",
           reason,
           count_active_slots(),
           adv_active ? 1 : 0,
           adv_using_fast_interval ? 1 : 0,
-          (split_cmds[0].has_part1 || split_cmds[1].has_part1 ||
-           split_cmds[2].has_part1) ? 1 : 0,
           slots);
-}
-
-static void invalidate_split_cmd_for(uint16_t conn_handle) {
-    for (int i = 0; i < MAX_CONNECTIONS; i++) {
-        if (split_cmds[i].has_part1 &&
-            split_cmds[i].conn_handle == conn_handle) {
-            split_cmds[i].has_part1 = false;
-        }
-    }
 }
 
 /* ============================================================
@@ -789,7 +757,8 @@ static void ota_reboot_callback(void *arg) {
 
 static bool owner_session(uint16_t conn_handle) {
     int slot = find_client_by_handle(conn_handle);
-    return slot >= 0 && clients[slot].authenticated && !clients[slot].closing && clients[slot].principal == 0;
+    return slot >= 0 && clients[slot].authenticated && !clients[slot].closing &&
+        key_full_owner(clients[slot].principal, clients[slot].compact);
 }
 
 static bool ota_verify_start_auth(uint16_t conn_handle, uint32_t image_size,
@@ -942,8 +911,10 @@ static void process_command(uint16_t handle, const uint8_t *wire, size_t len) {
                               clients[slot].principal, nonce, &rk_history, now_ms());
     uint8_t principal = request[1];
     const char *key = rk_select(&rk_db, current_psk, principal);
+    // A compact owner tag must never authenticate a re-encoded full command.
+    const char *binding = !principal && len != 33 ? COMMAND_DEVICE_BINDING "-press" : COMMAND_DEVICE_BINDING;
     bool valid = decoded && (!clients[slot].authenticated || clients[slot].principal == principal) &&
-        key && key_verify(compute_hmac, key, COMMAND_DEVICE_BINDING, request, nonce);
+        key && key_verify(compute_hmac, key, binding, request, nonce);
     if (!valid) {
         generate_nonce_for_slot(slot, false);
         clients[slot].authenticated = false;
@@ -954,11 +925,12 @@ static void process_command(uint16_t handle, const uint8_t *wire, size_t len) {
         }
         return;
     }
+    clients[slot].compact = len != 33;
     clients[slot].principal = principal;
     mark_authenticated(handle);
     mark_ble_activity();
     uint8_t result = key_execute(&rk_history, now_ms(), principal, request, start_pulse, &principal);
-    if (key_reply(compute_hmac, key, COMMAND_DEVICE_BINDING, request, nonce, result, reply, clients[slot].nonce)) {
+    if (key_reply(compute_hmac, key, binding, request, nonce, result, reply, clients[slot].nonce)) {
         set_auth_result(handle, reply);
     } else {
         generate_nonce_for_slot(slot, false);
@@ -979,7 +951,6 @@ static int chr_access_registry(uint16_t handle, uint16_t attr_handle,
     uint8_t packet[RK_REQUEST], changed = 0;
     if (OS_MBUF_PKTLEN(ctxt->om) != sizeof(packet) ||
         os_mbuf_copydata(ctxt->om, 0, sizeof(packet), packet)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-    invalidate_split_cmd_for(handle);
     client->access_ready = rk_admin(compute_hmac, current_psk, COMMAND_DEVICE_BINDING,
         client->nonce, packet, now_ms(), client->access_reply, &changed);
     generate_nonce_for_slot(slot, false);
@@ -989,7 +960,6 @@ static int chr_access_registry(uint16_t handle, uint16_t attr_handle,
             if (!clients[i].in_use || clients[i].principal != changed) continue;
             clients[i].closing = true;
             clients[i].authenticated = false;
-            invalidate_split_cmd_for(clients[i].conn_handle);
             ble_gap_terminate(clients[i].conn_handle, BLE_ERR_CONN_TERM_LOCAL);
         }
     }
@@ -1027,7 +997,7 @@ static int chr_access_status(uint16_t conn_handle, uint16_t attr_handle,
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-/* Compact watch frames and full Android commands use the same handler. */
+/* One characteristic for full and compact commands. */
 static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -1037,106 +1007,10 @@ static int chr_access_command(uint16_t conn_handle, uint16_t attr_handle,
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
     LOG_I(TAG, "Command write handle=%d len=%d", conn_handle, len);
     uint8_t request[33];
-    invalidate_split_cmd_for(conn_handle);
     if ((len != 18 && len != 20 && len != sizeof(request)) ||
         os_mbuf_copydata(ctxt->om, 0, len, request) != 0)
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     process_command(conn_handle, request, len);
-    return 0;
-}
-
-/* Command Part 1: first 17 bytes (op + ID) */
-static int chr_access_command_pt1(uint16_t conn_handle, uint16_t attr_handle,
-                                  struct ble_gatt_access_ctxt *ctxt, void *arg) {
-    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        return BLE_ATT_ERR_UNLIKELY;
-    }
-
-    uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-    LOG_I(TAG, "Command pt1 write handle=%d len=%d", conn_handle, len);
-    if (len != 17) {
-        invalidate_split_cmd_for(conn_handle);
-        LOG_W(TAG, "Command pt1 bad length handle=%d len=%d", conn_handle, len);
-        set_status(conn_handle, "ERR:PT1_LEN");
-        return 0;
-    }
-
-    int slot = ensure_client_slot(conn_handle);
-    if (slot < 0) {
-        set_status(conn_handle, "ERR:NO_SLOT");
-        return 0;
-    }
-    split_cmd_state_t *split_cmd = &split_cmds[slot];
-
-    uint8_t buf[17];
-    split_cmd->has_part1 = false;
-    if (os_mbuf_copydata(ctxt->om, 0, len, buf) != 0) return BLE_ATT_ERR_UNLIKELY;
-
-    split_cmd->cmd_type    = buf[0];
-    memcpy(split_cmd->request_id, buf + 1, 16);
-    split_cmd->has_part1   = true;
-    split_cmd->conn_handle = conn_handle;
-    split_cmd->part1_time  = now_ms();
-    LOG_I(TAG, "Command pt1 stored handle=%d cmd=0x%02x", conn_handle, split_cmd->cmd_type);
-
-    return 0;
-}
-
-/* Command Part 2: 16-byte tag, reassemble and verify */
-static int chr_access_command_pt2(uint16_t conn_handle, uint16_t attr_handle,
-                                  struct ble_gatt_access_ctxt *ctxt, void *arg) {
-    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        return BLE_ATT_ERR_UNLIKELY;
-    }
-
-    uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-    int slot = find_client_by_handle(conn_handle);
-    if (slot < 0) {
-        set_status(conn_handle, "ERR:NO_SLOT");
-        return 0;
-    }
-    split_cmd_state_t *split_cmd = &split_cmds[slot];
-    LOG_I(TAG, "Command pt2 write handle=%d len=%d has_part1=%d part1_handle=%d",
-          conn_handle, len, split_cmd->has_part1 ? 1 : 0, split_cmd->conn_handle);
-    if (len != 16) {
-        split_cmd->has_part1 = false;
-        LOG_W(TAG, "Command pt2 bad length handle=%d len=%d", conn_handle, len);
-        set_status(conn_handle, "ERR:PT2_LEN");
-        return 0;
-    }
-
-    if (!split_cmd->has_part1) {
-        LOG_W(TAG, "Command pt2 missing pt1 handle=%d", conn_handle);
-        set_status(conn_handle, "ERR:NO_PT1");
-        return 0;
-    }
-
-    if (split_cmd->conn_handle != conn_handle) {
-        split_cmd->has_part1 = false;
-        LOG_W(TAG, "Command pt2 conn mismatch handle=%d part1_handle=%d",
-              conn_handle, split_cmd->conn_handle);
-        set_status(conn_handle, "ERR:CONN_MISMATCH");
-        return 0;
-    }
-
-    /* Timeout: part 2 must arrive within 5 seconds of part 1 */
-    if (now_ms() - split_cmd->part1_time > 5000) {
-        split_cmd->has_part1 = false;
-        LOG_W(TAG, "Command pt2 timeout handle=%d elapsed_ms=%lld",
-              conn_handle, (long long)(now_ms() - split_cmd->part1_time));
-        set_status(conn_handle, "ERR:TIMEOUT");
-        return 0;
-    }
-
-    uint8_t buf[16];
-    split_cmd->has_part1 = false;
-    if (os_mbuf_copydata(ctxt->om, 0, 16, buf) != 0) return BLE_ATT_ERR_UNLIKELY;
-
-    uint8_t request[33];
-    request[0] = split_cmd->cmd_type;
-    memcpy(request + 1, split_cmd->request_id, 16);
-    memcpy(request + 17, buf, 16);
-    process_command(conn_handle, request, sizeof(request));
     return 0;
 }
 
@@ -1190,7 +1064,6 @@ static int chr_access_psk_update(uint16_t conn_handle, uint16_t attr_handle,
             if (i != slot && clients[i].in_use) {
                 clients[i].closing = true;
                 clients[i].authenticated = false;
-                invalidate_split_cmd_for(clients[i].conn_handle);
                 if (ota_session.active && ota_session.conn_handle == clients[i].conn_handle) ota_abort_session();
                 ble_gap_terminate(clients[i].conn_handle, BLE_ERR_CONN_TERM_LOCAL);
             }
@@ -1233,7 +1106,7 @@ static int chr_access_identity(uint16_t conn_handle, uint16_t attr_handle,
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
     int slot = find_client_by_handle(conn_handle);
     if (slot < 0 || clients[slot].closing) return BLE_ATT_ERR_UNLIKELY;
-    if (!clients[slot].authenticated || clients[slot].principal) {
+    if (!owner_session(conn_handle)) {
         // Android can start PROVE directly from this connection-specific read.
         return os_mbuf_append(ctxt->om, clients[slot].nonce, NONCE_LEN) == 0 &&
             os_mbuf_append(ctxt->om, CAR_IDENTITY, sizeof(CAR_IDENTITY) - 1) == 0
@@ -1553,18 +1426,6 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                 .flags      = BLE_GATT_CHR_F_WRITE,
             },
             {
-                /* Command Part 1: write */
-                .uuid       = &command_pt1_uuid.u,
-                .access_cb  = chr_access_command_pt1,
-                .flags      = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-            },
-            {
-                /* Command Part 2: write */
-                .uuid       = &command_pt2_uuid.u,
-                .access_cb  = chr_access_command_pt2,
-                .flags      = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-            },
-            {
                 .uuid       = &identity_uuid.u,
                 .access_cb  = chr_access_identity,
                 .flags      = BLE_GATT_CHR_F_READ,
@@ -1689,7 +1550,6 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg) {
             clients[slot].authenticated = false;
         }
 
-        invalidate_split_cmd_for(conn_handle);
         if (ota_session.active && ota_session.conn_handle == conn_handle) {
             ota_abort_session();
         }
@@ -1894,7 +1754,6 @@ static void maintain_ble_state(void) {
                 ghost_reaps++;
                 LOG_I(TAG, "Reaped ghost slot %d (handle %d)",
                       i, clients[i].conn_handle);
-                invalidate_split_cmd_for(clients[i].conn_handle);
                 if (ota_session.active && ota_session.conn_handle == clients[i].conn_handle) {
                     ota_abort_session();
                 }
@@ -1957,7 +1816,6 @@ static void maintain_ble_state(void) {
                 uint16_t handle = clients[i].conn_handle;
                 clients[i].closing = true;
                 clients[i].authenticated = false;
-                invalidate_split_cmd_for(handle);
                 if (ota_session.active && ota_session.conn_handle == handle) {
                     ota_abort_session();
                 }

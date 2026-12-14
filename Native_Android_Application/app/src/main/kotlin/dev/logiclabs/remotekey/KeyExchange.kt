@@ -8,14 +8,17 @@ import java.security.SecureRandom
 internal class KeyExchange(
     profile: BleDeviceProfile,
     val op: Byte,
-    id: ByteArray,
+    id: ByteArray?,
     nonce: ByteArray,
     private val key: String,
+    private val compact: Boolean = false,
 ) {
     companion object {
         const val PROVE: Byte = 0x31
         const val PRESS: Byte = 0x32
         const val QUERY: Byte = 0x33
+        private const val COMPACT_PROVE: Byte = 0x35
+        fun requiresCompact(mtu: Int) = mtu < 36
         const val ACCEPTED = 2
         const val BUSY = 3
         const val FULL = 5
@@ -25,21 +28,44 @@ internal class KeyExchange(
     }
     init {
         require(op == PROVE || op == PRESS || op == QUERY)
-        require(id.size == 16 && nonce.size == 16 && key.isNotEmpty())
+        require(id == null && op != QUERY || id?.size == 16)
+        require(nonce.size == 16 && key.isNotEmpty())
     }
-    private val prefix = byteArrayOf(op) + id.copyOf().apply { this[0] = AccessProtocol.slot(key).toByte() }
+    private val slot = AccessProtocol.slot(key)
+    private val signedOp = if (compact && op == PROVE) COMPACT_PROVE else op
+    private val requestId = when {
+        compact && op == PROVE -> (id?.copyOf() ?: newId()).apply { fill(0, 8) }
+        compact && op == PRESS -> nonce.copyOf()
+        else -> id?.copyOf() ?: newId()
+    }.apply { this[0] = slot.toByte() }
+    val receiptId get() = requestId.copyOf()
+    private val hintStart = 1 + (nonce[0].toInt() and 255) % 13
+    private val prefix = byteArrayOf(signedOp) + requestId
     private var next: ByteArray? = null
     val nextChallenge get() = if (written) next?.copyOf() else null
-    private val body = byteArrayOf(0) + profile.securityBinding.toByteArray() + byteArrayOf(0) + prefix + nonce
+    // Bind owner fallback to a separate purpose, even for full-length press tags.
+    private val binding = profile.securityBinding + if (compact && slot == 0) "-press" else ""
+    private val body = byteArrayOf(0) + binding.toByteArray() + byteArrayOf(0) + prefix + nonce
     private var written = false
     private var verified: Int? = null
     val completedResult get() = if (written) verified else null
-    fun packet() = prefix + CarKeyProtocol.hmac("BLEKEY-V3".toByteArray() + body, key).copyOf(16)
+    fun packet(): ByteArray {
+        val tag = CarKeyProtocol.hmac("BLEKEY-V3".toByteArray() + body, key)
+        if (!compact) return prefix + tag.copyOf(16)
+        // A/B encode slots 1..16 exactly as on Garmin. C0/D0 select the
+        // owner's press-only fallback without consuming a guest slot.
+        fun header(base: Int) = byteArrayOf((if (slot == 0) base + 0x20 else base + slot - 1).toByte())
+        return when (op) {
+            PROVE -> header(0xa0) + requestId.copyOfRange(1, 8) + tag.copyOf(12)
+            PRESS -> byteArrayOf(0x34, slot.toByte()) + tag.copyOf(16)
+            else -> header(0xb0) + requestId.copyOfRange(hintStart, hintStart + 3) + tag.copyOf(16)
+        }
+    }
     fun writeCompleted() { written = true }
 
     // Notifications can arrive before Android reports the final characteristic write.
     fun receive(value: ByteArray): Boolean {
-        if (value.size != 19 || value[0] != 0xd3.toByte() || value[1] != op) return false
+        if (value.size != 19 || value[0] != 0xd3.toByte() || value[1] != signedOp) return false
         val result = value[2].toInt()
         val valid = when (op) {
             PROVE -> result == PROVED
@@ -60,10 +86,10 @@ internal class PressRecovery {
     private var id: ByteArray? = null
     private var deadline = 0L
     val pending get() = id != null
-    fun begin(now: Long): ByteArray {
+    fun begin(now: Long, requestId: ByteArray = KeyExchange.newId()): ByteArray {
         check(!pending)
         deadline = now + PendingButtonPress.RESULT_TIMEOUT_MS
-        return KeyExchange.newId().also { id = it.copyOf() }
+        return requestId.also { id = it.copyOf() }
     }
     fun query(now: Long) = id?.takeIf { now < deadline }?.copyOf()
     fun clear() { id = null }

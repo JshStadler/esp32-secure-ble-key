@@ -7,7 +7,7 @@
 /* Shared by ESP-IDF and ESPHome. All mutations run on the BLE handler's
  * serialized context. Request = op | id[16] | tag[16]. */
 enum { KEY_PROVE = 0x31, KEY_PRESS = 0x32, KEY_QUERY = 0x33, KEY_COMPACT_PRESS = 0x34,
-       KEY_WATCH_PROVE = 0x35, KEY_REPLY = 0xd3 };
+       KEY_COMPACT_PROVE = 0x35, KEY_REPLY = 0xd3 };
 enum { KEY_UNKNOWN = 0, KEY_ACCEPTED = 2, KEY_BUSY = 3, KEY_FULL = 5, KEY_PROVED = 6 };
 enum { KEY_SLOTS = 64, KEY_TTL_MS = 30000 };
 
@@ -22,7 +22,7 @@ typedef bool (*key_mac_t)(const uint8_t *, size_t, const char *, uint8_t *);
 // the full 16-byte challenge, request ID, principal and device binding.
 static inline bool key_expand_press(uint8_t out[33], const uint8_t wire[18],
                                     bool authenticated, uint8_t principal, const uint8_t nonce[16]) {
-    if (!authenticated || !principal || wire[0] != KEY_COMPACT_PRESS || wire[1] != principal) return false;
+    if (!authenticated || wire[0] != KEY_COMPACT_PRESS || wire[1] != principal) return false;
     out[0] = KEY_PRESS;
     out[1] = principal;
     memcpy(out + 2, nonce + 1, 15);
@@ -30,7 +30,13 @@ static inline bool key_expand_press(uint8_t out[33], const uint8_t wire[18],
     return true;
 }
 
-// Decode only guest frames. A receipt hint selects a candidate, never
+// Compact sessions only authorize button commands, even for slot zero.
+// Only a full-width owner transaction can enable privileged characteristics.
+static inline bool key_full_owner(uint8_t principal, bool compact) {
+    return principal == 0 && !compact;
+}
+
+// A receipt hint selects a candidate, never
 // authorizes it. Require its entire ID and full MAC before returning a result.
 static inline bool key_unpack(uint8_t out[33], const uint8_t *wire, size_t len,
                               bool authenticated, uint8_t principal, const uint8_t nonce[16],
@@ -42,22 +48,25 @@ static inline bool key_unpack(uint8_t out[33], const uint8_t *wire, size_t len,
     }
     if (len == 18) return key_expand_press(out, wire, authenticated, principal, nonce);
     if (len != 20) return false;
-    uint8_t guest = (wire[0] & 15) + 1;
-    if ((wire[0] & 0xf0) == 0xa0) {
+    // A0..AF and B0..BF are the original Garmin guest headers.
+    // Only C0 and D0 address slot zero. Reject all other encodings.
+    const bool owner = wire[0] == 0xc0 || wire[0] == 0xd0;
+    const uint8_t slot = owner ? 0 : (wire[0] & 15) + 1;
+    if (wire[0] == 0xc0 || (wire[0] & 0xf0) == 0xa0) {
         memset(out, 0, 33);
-        out[0] = KEY_WATCH_PROVE;
-        out[1] = guest;
+        out[0] = KEY_COMPACT_PROVE;
+        out[1] = slot;
         memcpy(out + 2, wire + 1, 7);
         memcpy(out + 17, wire + 8, 12);
         return true;
     }
-    if ((wire[0] & 0xf0) != 0xb0) return false;
+    if (wire[0] != 0xd0 && (wire[0] & 0xf0) != 0xb0) return false;
     // Vary the hint on reconnect so a collision need not persist.
     const size_t offset = 1 + nonce[0] % 13;
     const key_record_t *match = NULL;
     for (int i = 0; i < KEY_SLOTS; i++) {
         const key_record_t *r = &history->records[i];
-        if (!r->result || r->principal != guest || now - r->created_ms >= KEY_TTL_MS ||
+        if (!r->result || r->principal != slot || now - r->created_ms >= KEY_TTL_MS ||
             memcmp(r->id + offset, wire + 1, 3)) continue;
         if (match) return false;
         match = r;
@@ -87,8 +96,8 @@ static inline bool key_tag(key_mac_t mac, const char *key, const char *binding,
 static inline bool key_verify(key_mac_t mac, const char *key, const char *binding,
                               const uint8_t request[33], const uint8_t nonce[16]) {
     uint8_t expected[32], diff = 0;
-    const bool setup = request[0] == KEY_WATCH_PROVE;
-    if ((setup ? (!request[1] || request[1] > 16) : (request[0] < KEY_PROVE || request[0] > KEY_QUERY)) ||
+    const bool setup = request[0] == KEY_COMPACT_PROVE;
+    if ((setup ? request[1] > 16 : (request[0] < KEY_PROVE || request[0] > KEY_QUERY)) ||
         !key_tag(mac, key, binding, request, nonce, false, 0, expected)) return false;
     // The shorter proof belongs exclusively to the non-actuating opcode.
     for (int i = 0; i < (setup ? 12 : 16); ++i) diff |= expected[i] ^ request[17 + i];
@@ -126,7 +135,7 @@ static inline bool key_history_active(const key_history_t *history, int64_t now)
 typedef bool (*key_action_t)(void *);
 static inline uint8_t key_execute(key_history_t *history, int64_t now, uint8_t principal,
                                   const uint8_t request[33], key_action_t action, void *context) {
-    if (request[0] == KEY_PROVE || request[0] == KEY_WATCH_PROVE) return KEY_PROVED;
+    if (request[0] == KEY_PROVE || request[0] == KEY_COMPACT_PROVE) return KEY_PROVED;
     key_record_t *free_record = NULL;
     for (int i = 0; i < KEY_SLOTS; ++i) {
         key_record_t *r = &history->records[i];

@@ -1,7 +1,13 @@
 # Remote Key — native Android app
 
-Use this native Kotlin/Android app with [version 3.1 firmware](../UPGRADE_V3.md). It controls
+Use this native Kotlin/Android app with [version 3.4 firmware](../UPGRADE_V3.md). It controls
 the separately identified Car and Gate devices without a Flutter runtime.
+
+At MTU 36 or above the app uses full commands. At MTU 23–35 it uses the
+[compact format](../PROTOCOL.md#compact-commands) for press-only access,
+including with an owner key. Live gate state, credential administration
+and maintenance need a larger MTU. Each command uses one write.
+A reconnect can check the original press receipt across either format.
 
 The release application ID and Kotlin namespace are `dev.logiclabs.remotekey`.
 Debug builds use `dev.logiclabs.remotekey.test` so they can be installed alongside

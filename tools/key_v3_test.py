@@ -11,13 +11,17 @@ def array(data):
 
 
 def vectors():
-    for binding in (b"car-main", b"gate-main"):
-        for op, result in ((49, 6), (50, 2), (50, 3), (50, 5), (51, 2), (51, 0), (53, 6)):
-            request_id = bytes([7, *range(17, 32)]) if op == 50 else bytes(range(16))
+    for device in (b"car-main", b"gate-main"):
+        for op, result, slot in ((49, 6, 0), (50, 2, 7), (50, 3, 7), (50, 5, 7),
+                                 (51, 2, 7), (51, 0, 0), (53, 6, 16),
+                                 (53, 6, 0), (50, 2, 0), (51, 2, 0)):
+            request_id = bytes([slot, *range(17, 32)]) if op == 50 else bytes(range(16))
             if op == 53:
-                request_id = bytes([16, *range(1, 8)]) + bytes(8)
+                request_id = bytes([slot, *range(1, 8)]) + bytes(8)
             if op == 51 and result == 2:
-                request_id = bytes([7, *range(17, 32)])
+                request_id = bytes([slot, *range(17, 32)])
+            compact_owner = slot == 0 and (op == 53 or result == 2)
+            binding = device + (b"-press" if compact_owner else b"")
             prefix = bytes([op]) + request_id
             body = b"\0" + binding + b"\0" + bytes([op]) + request_id + bytes(range(16, 32))
             request = b"BLEKEY-V3" + body

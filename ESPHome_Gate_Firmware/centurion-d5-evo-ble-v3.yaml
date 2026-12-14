@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.3.0-watch"
+  gate_ble_build: "gate-ble-v3.4.0-compact"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -45,7 +45,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.3.0,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,signal1,fw=3.4.0,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -59,7 +59,7 @@ esphome:
             id(gate_access).on_read([](uint16_t conn_id) {
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id || !id(gate_ble_authenticated)[i] ||
-                    id(gate_principal)[i]!=0 || id(gate_ble_closing)[i]) continue;
+                    !key_full_owner(id(gate_principal)[i],id(gate_compact)[i]) || id(gate_ble_closing)[i]) continue;
                 const auto &reply=id(gate_access_replies)[i];
                 id(gate_access).set_value(std::vector<uint8_t>(reply.begin(),reply.end()));
                 return;
@@ -93,7 +93,7 @@ esphome:
             id(gate_ble_device_state).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
                 if (id(gate_ble_conn_ids)[slot] != conn_id) continue;
-                if (!id(gate_ble_authenticated)[slot] || id(gate_watch_setup)[slot] || id(gate_ble_closing)[slot]) {
+                if (!id(gate_ble_authenticated)[slot] || id(gate_compact)[slot] || id(gate_ble_closing)[slot]) {
                   id(gate_ble_device_state).set_value("ERR:AUTH_REQUIRED");
                   return;
                 }
@@ -111,7 +111,7 @@ esphome:
             id(gate_ble_signal_value).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
                 if (id(gate_ble_conn_ids)[slot] == conn_id &&
-                    id(gate_ble_authenticated)[slot] && id(gate_principal)[slot]==0 && !id(gate_ble_closing)[slot]) {
+                    id(gate_ble_authenticated)[slot] && key_full_owner(id(gate_principal)[slot],id(gate_compact)[slot]) && !id(gate_ble_closing)[slot]) {
                   id(gate_ble_signal_value).set_value(id(gate_signal).read(conn_id));
                   return;
                 }
@@ -262,7 +262,7 @@ globals:
     type: 'std::array<std::string, 5>'
     restore_value: false
     initial_value: '{"READY", "READY", "READY", "READY", "READY"}'
-  - id: gate_watch_setup
+  - id: gate_compact
     type: 'std::array<bool, 5>'
     restore_value: false
     initial_value: '{false, false, false, false, false}'
@@ -284,22 +284,6 @@ globals:
     initial_value: '{false, false, false, false, false}'
   - id: gate_ble_auth_failures
     type: 'std::array<uint8_t, 5>'
-    restore_value: false
-    initial_value: '{0}'
-  - id: gate_ble_request_id
-    type: 'std::array<std::array<uint8_t, 16>, 5>'
-    restore_value: false
-    initial_value: '{0}'
-  - id: gate_ble_split_pending
-    type: 'std::array<bool, 5>'
-    restore_value: false
-    initial_value: '{false, false, false, false, false}'
-  - id: gate_ble_split_command
-    type: 'std::array<uint8_t, 5>'
-    restore_value: false
-    initial_value: '{0}'
-  - id: gate_ble_split_started_ms
-    type: 'std::array<uint32_t, 5>'
     restore_value: false
     initial_value: '{0}'
   - id: gate_ble_has_pressed
@@ -335,8 +319,7 @@ globals:
     restore_value: false
     initial_value: '0.0'
 
-# Five connections each receive independent nonce, status, and low-MTU split-write
-# state. Challenge/status are read per connection rather than broadcast.
+# Five connections have independent challenges and retained results.
 esp32_ble:
   id: gate_ble_stack
   disable_bt_logs: true
@@ -414,7 +397,6 @@ esp32_ble_server:
         id(gate_ble_closing)[slot] = false;
         id(gate_ble_auth_failures)[slot] = 0;
         esp_fill_random(id(gate_ble_nonces)[slot].data(), id(gate_ble_nonces)[slot].size());
-        id(gate_ble_split_pending)[slot] = false;
         id(gate_ble_authenticated)[slot] = false;
         id(gate_ble_statuses)[slot] = "READY";
         ESP_LOGW("gate_ble", "BLE EVENT: client %u connected in session slot %d",
@@ -428,7 +410,6 @@ esp32_ble_server:
             id(gate_ble_conn_ids)[slot] = 65535;
             id(gate_ble_closing)[slot] = false;
             id(gate_ble_auth_failures)[slot] = 0;
-            id(gate_ble_split_pending)[slot] = false;
             id(gate_ble_authenticated)[slot] = false;
             id(gate_ble_nonces)[slot].fill(0);
             id(gate_ble_statuses)[slot] = "READY";
@@ -466,7 +447,7 @@ esp32_ble_server:
             data: "ERR:AUTH_REQUIRED"
             type: string
 
-        # Both transports use the same transaction and receipt cache.
+        # All commands use one write and share the receipt cache.
         - id: gate_ble_command
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567892
           write: true
@@ -490,92 +471,11 @@ esp32_ble_server:
                     return;
                   }
 
-                  id(gate_ble_split_pending)[slot] = false;
                   if (x.size() != 18 && x.size() != 20 && x.size() != 33) {
                     id(gate_ble_statuses)[slot] = "ERR:LENGTH";
                     return;
                   }
                   id(gate_transaction).execute(slot, x);
-
-        # Low MTU transport, part 1 carries the op and request ID.
-        - id: gate_ble_command_part1
-          uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567895
-          write: true
-          write_no_response: true
-          on_write:
-            then:
-              - lambda: |-
-                  ESP_LOGI("gate_ble", "Split part 1 from client %u (%u bytes)",
-                           static_cast<unsigned>(id), static_cast<unsigned>(x.size()));
-                  int slot = -1;
-                  for (size_t i = 0; i < id(gate_ble_conn_ids).size(); ++i) {
-                    if (id(gate_ble_conn_ids)[i] == id) {
-                      slot = static_cast<int>(i);
-                      break;
-                    }
-                  }
-                  if (slot < 0 || id(gate_ble_closing)[slot]) return;
-                  if (x.size() != 17) {
-                    ESP_LOGW("gate_ble", "Split part 1 rejected: expected 17 bytes, received %u",
-                             static_cast<unsigned>(x.size()));
-                    id(gate_ble_split_pending)[slot] = false;
-                    id(gate_ble_statuses)[slot] = "ERR:PT1_LEN";
-                    return;
-                  }
-                  id(gate_ble_split_command)[slot] = x[0];
-                  std::copy_n(x.begin() + 1, 16, id(gate_ble_request_id)[slot].begin());
-                  id(gate_ble_split_started_ms)[slot] = millis();
-                  id(gate_ble_split_pending)[slot] = true;
-                  ESP_LOGD("gate_ble", "Split part 1 accepted for command 0x%02X",
-                           static_cast<unsigned>(id(gate_ble_split_command)[slot]));
-
-        # Split path part 2: 16-byte tag.
-        - id: gate_ble_command_part2
-          uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567896
-          write: true
-          write_no_response: true
-          on_write:
-            then:
-              - lambda: |-
-                  ESP_LOGI("gate_ble", "Split part 2 from client %u (%u bytes)",
-                           static_cast<unsigned>(id), static_cast<unsigned>(x.size()));
-                  int slot = -1;
-                  for (size_t i = 0; i < id(gate_ble_conn_ids).size(); ++i) {
-                    if (id(gate_ble_conn_ids)[i] == id) {
-                      slot = static_cast<int>(i);
-                      break;
-                    }
-                  }
-                  if (slot < 0 || id(gate_ble_closing)[slot]) return;
-                  if (x.size() != 16) {
-                    ESP_LOGW("gate_ble", "Split part 2 rejected: expected 16 bytes, received %u",
-                             static_cast<unsigned>(x.size()));
-                    id(gate_ble_split_pending)[slot] = false;
-                    id(gate_ble_statuses)[slot] = "ERR:PT2_LEN";
-                    return;
-                  }
-                  if (!id(gate_ble_split_pending)[slot]) {
-                    ESP_LOGW("gate_ble", "Split part 2 rejected: no pending part 1");
-                    id(gate_ble_statuses)[slot] = "ERR:NO_PT1";
-                    return;
-                  }
-                  if (millis() - id(gate_ble_split_started_ms)[slot] > 5000) {
-                    ESP_LOGW("gate_ble", "Split part 2 rejected: part 1 timed out");
-                    id(gate_ble_split_pending)[slot] = false;
-                    id(gate_ble_statuses)[slot] = "ERR:TIMEOUT";
-                    return;
-                  }
-
-                  const uint8_t command = id(gate_ble_split_command)[slot];
-                  std::array<uint8_t, 32> received{};
-                  std::copy(id(gate_ble_request_id)[slot].begin(),
-                            id(gate_ble_request_id)[slot].end(), received.begin());
-                  std::copy(x.begin(), x.end(), received.begin() + 16);
-                  id(gate_ble_split_pending)[slot] = false;
-
-                  std::vector<uint8_t> packet{command};
-                  packet.insert(packet.end(), received.begin(), received.end());
-                  id(gate_transaction).execute(slot, packet);
 
         - id: gate_ble_identity
           uuid: b1b2c3d4-e5f6-7890-abcd-ef1234567897
@@ -589,12 +489,11 @@ esp32_ble_server:
               - lambda: |-
                   for (size_t i=0; i<5; ++i) {
                     if (id(gate_ble_conn_ids)[i]!=id || id(gate_ble_closing)[i] ||
-                        !id(gate_ble_authenticated)[i] || id(gate_principal)[i]!=0) continue;
+                        !id(gate_ble_authenticated)[i] || !key_full_owner(id(gate_principal)[i],id(gate_compact)[i])) continue;
                     auto &reply=id(gate_access_replies)[i];
                     reply.clear();
                     if (x.size()!=RK_REQUEST) return;
                     reply.resize(RK_RESPONSE);
-                    id(gate_ble_split_pending)[i]=false;
                     auto &challenge=id(gate_ble_nonces)[i];
                     uint8_t changed=0;
                     bool ok=rk_admin(gate_mac,R"owner(${gate_owner})owner","gate-main",
@@ -615,7 +514,7 @@ esp32_ble_server:
             - lambda: |-
                 for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
                   if (id(gate_ble_conn_ids)[slot] == id &&
-                      id(gate_ble_authenticated)[slot] && id(gate_principal)[slot]==0 && !id(gate_ble_closing)[slot]) {
+                      id(gate_ble_authenticated)[slot] && key_full_owner(id(gate_principal)[slot],id(gate_compact)[slot]) && !id(gate_ble_closing)[slot]) {
                     id(gate_ble_activity_ms)[slot] = millis();
                     id(gate_signal).request(id, x);
                     return;
@@ -700,7 +599,6 @@ script:
               if (id(gate_ble_conn_ids)[i]==65535 || id(gate_principal)[i]!=changed) continue;
               id(gate_ble_authenticated)[i]=false;
               id(gate_ble_closing)[i]=true;
-              id(gate_ble_split_pending)[i]=false;
               esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(),id(gate_ble_conn_ids)[i]);
             }
           }
@@ -724,9 +622,10 @@ script:
               id(gate_ble_authenticated)[slot],id(gate_principal)[slot],nonce.data(),
               &rk_history,esp_timer_get_time()/1000);
           const uint8_t matched = packet[1];
+          const char *binding = !matched && wire.size()!=33 ? "gate-main-press" : "gate-main";
           const char *key = rk_select(&rk_db,R"owner(${gate_owner})owner",matched);
           if (!decoded || !key || (id(gate_ble_authenticated)[slot] && id(gate_principal)[slot]!=matched) ||
-              !key_verify(gate_mac,key,"gate-main",packet.data(),nonce.data())) {
+              !key_verify(gate_mac,key,binding,packet.data(),nonce.data())) {
             esp_fill_random(current.data(),16);
             status = "ERR:AUTH";
             id(gate_ble_authenticated)[slot] = false;
@@ -736,7 +635,7 @@ script:
             }
             return;
           }
-          id(gate_watch_setup)[slot] = packet[0] == KEY_WATCH_PROVE;
+          id(gate_compact)[slot] = wire.size() != 33;
           id(gate_principal)[slot] = matched;
           id(gate_ble_authenticated)[slot] = true;
           id(gate_ble_auth_failures)[slot] = 0;
@@ -759,7 +658,7 @@ script:
             id(gate_ble_remote_event).trigger(matched ? "guest_"+std::to_string(matched)+"_press" : "owner_press");
           }
           uint8_t reply[19];
-          if (key_reply(gate_mac,key,"gate-main",packet.data(),nonce.data(),result,reply,current.data()))
+          if (key_reply(gate_mac,key,binding,packet.data(),nonce.data(),result,reply,current.data()))
             status.assign(reinterpret_cast<const char *>(reply),sizeof(reply));
           else {
             esp_fill_random(current.data(),16);
@@ -1187,7 +1086,6 @@ interval:
             if (id(gate_ble_closing)[slot] || static_cast<uint32_t>(now - since) >= timeout) {
               id(gate_ble_closing)[slot] = true;
               id(gate_ble_authenticated)[slot] = false;
-              id(gate_ble_split_pending)[slot] = false;
               ESP_LOGW("gate_ble", "Closing expired BLE session %u", static_cast<unsigned>(conn));
               esp_ble_gatts_close(id(gate_ble_server).get_gatts_if(), conn);
             }

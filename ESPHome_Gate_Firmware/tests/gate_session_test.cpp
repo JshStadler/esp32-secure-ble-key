@@ -9,30 +9,30 @@
 static std::vector<uint16_t> gate_ble_conn_ids{10, 20, 65535};
 static std::vector<bool> gate_ble_closing{false, false, false};
 static int accepted;
+static void handler(uint16_t id) {
 #include "gate_session_under_test.inc"
+  accepted++;
+}
 
 int main() {
-  for (auto handler : {gate_ble_command, gate_ble_command_part1, gate_ble_command_part2}) {
-    accepted = 0;
-    handler(10);
-    assert(accepted == 1);
-    // Timeout/auth-failure starts an asynchronous close; packets can still
-    // arrive before the disconnection callback frees this connection slot.
-    gate_ble_closing[0] = true;
-    handler(10);
-    assert(accepted == 1);
-    handler(20);
-    assert(accepted == 2);  // Another client's live session remains usable.
-    handler(99);
-    assert(accepted == 2);
-    // Once disconnected and reused, the new session may accept commands.
-    gate_ble_conn_ids[0] = 30;
-    gate_ble_closing[0] = false;
-    handler(10);
-    assert(accepted == 2);
-    handler(30);
-    assert(accepted == 3);
-    gate_ble_conn_ids[0] = 10;
-  }
+  handler(10);
+  assert(accepted == 1);
+  // Timeout/auth-failure starts an asynchronous close; packets can still
+  // arrive before the disconnection callback frees this connection slot.
+  gate_ble_closing[0] = true;
+  handler(10);
+  assert(accepted == 1);
+  handler(20);
+  assert(accepted == 2);  // Another client's live session remains usable.
+  handler(99);
+  assert(accepted == 2);
+  // Once disconnected and reused, the new session may accept commands.
+  gate_ble_conn_ids[0] = 30;
+  gate_ble_closing[0] = false;
+  handler(10);
+  assert(accepted == 2);
+  handler(30);
+  assert(accepted == 3);
+  gate_ble_conn_ids[0] = 10;
   puts("gate closing-session guards: passed");
 }

@@ -1,6 +1,6 @@
 # Secure BLE Key protocol
 
-## API 3.3
+## API 3.4
 
 Car and Gate run the same transaction engine in
 [key_v3.h](ESPHome_Gate_Firmware/key_v3.h). Version 3 replaces API 2 commands,
@@ -18,39 +18,48 @@ connection Android reads `97`, a fresh 16-byte challenge followed by the ASCII
 identity with `key3` and `access1`. Garmin reads the same initial challenge
 directly from `91`. A reconnect recovering a press sends QUERY first.
 Slot 0 uses the owner PSK. Slots 1–16 select one active guest credential
-in constant time. Watch frames cannot address the owner.
+in constant time. The Garmin apps accept guest credentials only.
 
-Android uses the 33-byte canonical request below. Its PROVE and PRESS IDs
-are a slot byte and 15 independent random bytes. Write to `92` with MTU ≥ 36.
-With MTU 23 send 17 bytes to `95` followed by 16 to `96` within five seconds on
-the same connection. Android reads `93` for Gate or subscribes to `93` on Car.
-A write callback cannot confirm the result.
+All clients use one write with response on `92` per command. Android uses
+the 33-byte request below at MTU 36 or above. Its PROVE and PRESS IDs are
+a slot byte and 15 independent random bytes. It reads `93` for Gate or
+subscribes to `93` on Car. A write callback cannot confirm the result.
+The former `95` and `96` split characteristics have been removed.
 
-### One-write Garmin frames
+### Compact commands
 
-Both watches write once to `92` with response, then read the retained
-19-byte receipt on `93`. They need no notification descriptor writes.
+Garmin and Android at MTU 23–35 write a compact frame and read the signed
+19-byte receipt on `93`. No notification subscription is needed. This
+fallback requires a successful MTU exchange on Android. A failed exchange
+still follows the connection retry path.
 Each step is a separate command. A cold tap requires setup and then PRESS.
 The short proof cannot authorize a press, manage credentials or read gate
 telemetry. The PSK never travels over BLE.
 
 | Command | Bytes on the wire | Canonical input for HMAC |
 |---|---|---|
-| Setup | `A0 OR (slot-1)`, 7 random bytes, 12 tag bytes | Op `35`, ID = slot + the 7 random bytes + 8 zero bytes |
+| Setup | `A0 OR (slot-1)` for guests or `C0` for owner, 7 random bytes, 12 tag bytes | Op `35`, ID = slot + the 7 random bytes + 8 zero bytes |
 | PRESS | `34`, slot, 16 tag bytes | Op `32`, ID = slot + bytes 1–15 of the current verified ACK-derived challenge |
-| QUERY | `B0 OR (slot-1)`, 3 hint bytes, 16 tag bytes | Op `33`, entire original 16-byte PRESS ID |
+| QUERY | `B0 OR (slot-1)` for guests or `D0` for owner, 3 hint bytes, 16 tag bytes | Op `33`, entire original 16-byte PRESS ID |
+
+The Android owner can use the fallback with the existing PSK. For slot
+zero only, compact requests and replies use `car-main-press` or
+`gate-main-press` as their HMAC binding. A compact tag cannot validate a
+re-encoded full owner command. Controllers restrict compact links to
+press and receipt functions. Reconnect at a larger MTU for owner features
+and live gate telemetry. Guest bindings are identical to Garmin's.
 
 The 20-byte setup reserves 56 bits for a fresh independent client challenge
-and 96 bits for the watch proof. This reduces the margins for spoofing setup
+and 96 bits for the setup proof. This reduces the margins for spoofing setup
 compared with the 120-bit random ID and 128-bit request tag in the full
-protocol. A fake controller replaying one old exchange would need the watch
-to repeat its client challenge for that exchange. The controller still
+protocol. A fake controller replaying one old exchange would need the client
+to repeat its random challenge for that exchange. The controller still
 generates a fresh 128-bit challenge, verifies a full 128-bit tag before
 each press and authenticates every reply with 128 bits. A compact PRESS
-requires a verified guest link for that exact slot. No setup frame can
+requires a verified link for that exact slot. No setup frame can
 trigger hardware. The signed opcode separates setup from other commands.
 
-The watch saves the reconstructed PRESS ID before transmitting. For QUERY
+The client saves the exact PRESS ID across reconnects and MTU changes. For compact QUERY
 on a fresh connection it sends three bytes of the ID starting at zero-based
 offset `1 + (challenge[0] % 13)`. The controller requires one live match
 for that slot, then verifies the MAC over the entire ID and new challenge.
@@ -63,10 +72,10 @@ causes an automatic PRESS retry.
 All fields below are raw bytes. Op and result are one byte each. Literal
 strings use ASCII, keys use UTF-8 without a terminator, and 00 denotes a
 single zero byte. Use the first 16 bytes of HMAC-SHA256 with the PSK,
-except for the watch setup request which sends the first 12 bytes.
+except for the compact setup request which sends the first 12 bytes.
 
 ```text
-op       = 31 PROVE | 32 PRESS | 33 QUERY | 35 WATCH_PROVE (hex)
+op       = 31 PROVE | 32 PRESS | 33 QUERY | 35 COMPACT_PROVE (hex)
 body     = 00 || binding || 00 || op || id[16] || nonce[16]
 request  = op || id[16] || tag("BLEKEY-V3" || body)
 reply    = D3 || op || result || tag("BLEKEY-V3-ACK" || body || result)
@@ -149,7 +158,7 @@ A copied credential authorizes its holder until suspended or revoked.
   result. Neither duplicate requests nor queries extend the lifetime. A
   full table refuses additional presses without evicting live records.
   Both controllers scope records to the authenticated slot and clear its records on revocation.
-- Garmin reads the retained result immediately. Android reads the retained
+- Compact clients read the retained result immediately. Full Android reads the retained
   car result after 900 ms if the notification is missing. After
   link loss Android and Garmin retain the request ID and send only QUERY with
   a fresh challenge. The confirmation window lasts 18 seconds from dispatch.

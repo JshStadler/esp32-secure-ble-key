@@ -48,6 +48,26 @@ class KeyExchangeTest {
         assertEquals(2, r.completedResult)
     }
 
+    @Test fun compactOwnerTagsCannotBeReusedForFullAccess() {
+        for (profile in listOf(BleDeviceProfiles.CAR, BleDeviceProfiles.GATE)) {
+            val binding = profile.securityBinding
+            val setup = KeyExchange(profile, KeyExchange.PROVE, id, nonce, key, compact = true)
+            assertEquals(0xc0, setup.packet().first().toInt() and 255)
+            assertEquals(20, setup.packet().size)
+            val press = KeyExchange(profile, KeyExchange.PRESS, null, nonce, key, compact = true)
+            val full = KeyExchange(profile, KeyExchange.PRESS, press.receiptId, nonce, key)
+            assertFalse(press.packet().copyOfRange(2,18).contentEquals(full.packet().copyOfRange(17,33)))
+            val query = KeyExchange(profile, KeyExchange.QUERY, press.receiptId, nonce, key, compact = true)
+            assertEquals(0xd0, query.packet().first().toInt() and 255)
+            val ack = byteArrayOf(0xd3.toByte(), KeyExchange.PRESS, 2) +
+                CarKeyProtocol.hmac("BLEKEY-V3-ACK\u0000$binding-press\u0000".toByteArray() +
+                    KeyExchange.PRESS + press.receiptId + nonce + 2.toByte(), key).copyOf(16)
+            assertTrue(press.receive(ack))
+            assertFalse(full.receive(ack))
+            assertFalse(query.receive(ack))
+        }
+    }
+
     @Test fun recoveryRetainsOnlyOneIdWithABoundedLifetime() {
         val pending = PressRecovery()
         assertNull(pending.query(10))
