@@ -11,6 +11,11 @@ internal class GateStream(seed: ByteArray, private val key: String) {
 
     private val prefix = "GATE-V3".toByteArray() + byteArrayOf(0) + seed
     private var last = 0
+    // Only a verified frame or a newer signed command receipt closes the gap.
+    var needsSnapshot = true
+        private set
+
+    fun snapshotReceived() { needsSnapshot = false }
 
     fun receive(frame: ByteArray): String? {
         if (frame.size != 20) return null
@@ -24,6 +29,7 @@ internal class GateStream(seed: ByteArray, private val key: String) {
         val mask = CarKeyProtocol.hmac(prefix + frame.copyOf(3), key)
         val state = states.getOrNull(frame[3].toInt() xor mask[0].toInt()) ?: return null
         last = serial
+        snapshotReceived()
         return state
     }
 }

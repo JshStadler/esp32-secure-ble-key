@@ -453,10 +453,22 @@ class BleHandler extends Ble.BleDelegate {
     }
     function onDescriptorWrite(d, status) {
         if (!_syncing || _live == null || !ownsCharacteristic(d.getCharacteristic())) { return; }
-        if (status == Ble.STATUS_SUCCESS && !_hasPendingPress) {
-            try { _live.requestRead(); return; } catch(e) {}
-        }
         finishSync();
+        // A queued press gets the timer and a newer snapshot in its receipt.
+        // Waiting for the first push never occupies an ATT operation.
+        if (status == Ble.STATUS_SUCCESS && needsSnapshot() && isConnected()) {
+            _phaseTimer.start(method(:onSnapshotTimeout), 500, false);
+        }
+    }
+    function needsSnapshot() {
+        return _streamSeed != null && _serial == 0 && !_syncing &&
+            _pendingCommand == null && !_hasPendingPress && !_checking;
+    }
+    function onSnapshotTimeout() as Void {
+        if (!needsSnapshot() || _live == null || !isConnected()) { return; }
+        _syncing = true;
+        armOperation();
+        try { _live.requestRead(); } catch(e) { finishSync(); }
     }
     function onCharacteristicChanged(c, value) {
         if (_live != null && ownsCharacteristic(c) && c.getUuid().equals(CarKeyProfile.LIVE_UUID)) {

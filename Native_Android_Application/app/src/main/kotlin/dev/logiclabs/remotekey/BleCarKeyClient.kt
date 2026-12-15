@@ -579,6 +579,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         }
         request.gateSnapshot?.let {
             if (freshConnection) stream = GateStream(requireNotNull(nonce), psk)
+            else if (subscribed) stream?.snapshotReceived()
             if (!pushedDuringCommand) listener.onDeviceState(it)
         }
         if (request.op != KeyExchange.PROVE) {
@@ -602,10 +603,23 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             if (c.getDescriptor(CCCD_UUID) == null) return
             subscribed = true
             enableNotifications(g, c) {
-                // Catch a transition that raced the first snapshot and subscription.
-                read(c, ::receiveGateState)
+                // A notification can beat the descriptor callback. Never hold
+                // the ATT queue while waiting, or queue behind a button press.
+                val current = stream ?: return@enableNotifications
+                if (current.needsSnapshot) later(500) { checkSnapshot(c, current) }
             }
         }
+    }
+
+    private fun checkSnapshot(c: BluetoothGattCharacteristic, current: GateStream) {
+        if (stream !== current || !current.needsSnapshot) return
+        if (!readyForRequest || exchange != null) {
+            later(250) { checkSnapshot(c, current) }
+            return
+        }
+        diagnostic("No initial gate notification, reading snapshot once")
+        listener.onReadyChanged(false)
+        read(c, ::receiveGateState)
     }
 
     private fun receiveGateState(frame: ByteArray) {
