@@ -30,6 +30,35 @@ int main() {
   GateBLESignal signal;
   signal.set_server(&server);
   for (uint16_t i = 0; i < 5; ++i) connect(signal, i, i + 10);
+  esphome::esp32_ble_server::BLECharacteristic live;
+  signal.set_live(&live, [](uint16_t conn) {
+    return conn == 3 ? std::vector<uint8_t>(20, 42) : std::vector<uint8_t>{};
+  });
+  esp_ble_gatts_cb_param_t p{};
+  p.add_char = {ESP_GATT_OK, 158, 10, 31};
+  signal.gatts_event_handler(ESP_GATTS_ADD_CHAR_EVT, 1, &p);
+  p.add_char_descr = {ESP_GATT_OK, {2, {0x2902}}, 10, 35};
+  signal.gatts_event_handler(ESP_GATTS_ADD_CHAR_DESCR_EVT, 1, &p);
+  auto write = [&] { signal.gatts_event_handler(ESP_GATTS_WRITE_EVT, 1, &p); };
+  p.write = {3, 32, 2, 0, false, {1, 0}};
+  write();  // Never assume a fixed CCCD offset.
+  p.write.handle = 35;
+  p.write.conn_id = 4;
+  write();  // No authenticated stream.
+  p.write.conn_id = 3;
+  p.write.value[0] = 0;
+  write();  // Unsubscribe.
+  p.write.value[0] = 1;
+  p.write.len = 1;
+  write();
+  assert(pushes == 0);
+  p.write.len = 2;
+  write();
+  assert(pushes == 1 && target_conn == 3 && target_value == 31);
+  disconnect(signal, 3);
+  write();
+  assert(pushes == 1);
+  connect(signal, 3, 13);
   assert(test_requests == 0);  // Connection setup must never poll RSSI.
   assert(signal.read(50).empty());
   signal.request(0, REQUEST);

@@ -9,16 +9,47 @@
 
 namespace esphome::gate_ble_signal {
 
-// Diagnostic only: YAML checks application authentication before request/read.
-// No scanning, timer or periodic polling. BLE callbacks run on ESPHome's loop.
+// BLE callbacks run on ESPHome's loop. YAML checks session authentication.
 class GateBLESignal : public Component {
  public:
   void set_server(esp32_ble_server::BLEServer *server) { server_ = server; }
+  using Snapshot = std::vector<uint8_t> (*)(uint16_t);
+  void set_live(esp32_ble_server::BLECharacteristic *live, Snapshot snapshot) {
+    live_ = live;
+    snapshot_ = snapshot;
+  }
 
   void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t iface,
                            esp_ble_gatts_cb_param_t *param) {
     if (server_ == nullptr || iface != server_->get_gatts_if()) return;
-    if (event == ESP_GATTS_CONNECT_EVT) {
+    // Observe the stack's actual handles. Installing a second descriptor
+    // callback would replace ESPHome's own subscriber bookkeeping.
+    if (event == ESP_GATTS_ADD_CHAR_EVT && live_) {
+      const auto &c = param->add_char;
+      if (c.status == ESP_GATT_OK && live_->get_uuid() == esp32_ble::ESPBTUUID::from_uuid(c.char_uuid)) {
+        service_ = c.service_handle;
+        value_ = c.attr_handle;
+        cccd_ = 0;
+        adding_live_ = true;
+      } else if (c.service_handle == service_) {
+        adding_live_ = false;
+      }
+    } else if (event == ESP_GATTS_ADD_CHAR_DESCR_EVT && adding_live_) {
+      const auto &d = param->add_char_descr;
+      if (d.status == ESP_GATT_OK && d.service_handle == service_ &&
+          d.descr_uuid.len == ESP_UUID_LEN_16 && d.descr_uuid.uuid.uuid16 == ESP_GATT_UUID_CHAR_CLIENT_CONFIG) {
+        cccd_ = d.attr_handle;
+        adding_live_ = false;
+      }
+    } else if (event == ESP_GATTS_WRITE_EVT && cccd_ && param->write.handle == cccd_) {
+      const auto &w = param->write;
+      if (w.is_prep || w.offset || w.len != 2 || w.value[0] != 1 || w.value[1] != 0 ||
+          !find_(w.conn_id) || !snapshot_) return;
+      // Unicast the initial frame. A dropped notification falls back to one read.
+      auto frame = snapshot_(w.conn_id);
+      if (frame.size() == 20)
+        esp_ble_gatts_send_indicate(iface, w.conn_id, value_, frame.size(), frame.data(), false);
+    } else if (event == ESP_GATTS_CONNECT_EVT) {
       for (auto &session : sessions_) {
         if (session.conn != NO_CONNECTION) continue;
         session = Session{};
@@ -49,6 +80,8 @@ class GateBLESignal : public Component {
   }
 
   void ble_before_disabled_event_handler() {
+    adding_live_ = false;
+    service_ = value_ = cccd_ = 0;
     sessions_ = {};
     pending_ = false;
   }
@@ -102,6 +135,10 @@ class GateBLESignal : public Component {
     return nullptr;
   }
   esp32_ble_server::BLEServer *server_{nullptr};
+  esp32_ble_server::BLECharacteristic *live_{nullptr};
+  Snapshot snapshot_{nullptr};
+  uint16_t service_{0}, value_{0}, cccd_{0};
+  bool adding_live_{false};
   std::array<Session, 5> sessions_{};
   uint32_t generation_{0}, pending_generation_{0};
   uint16_t pending_conn_{NO_CONNECTION};

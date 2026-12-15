@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.5.0-live"
+  gate_ble_build: "gate-ble-v3.5.1-live"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -46,7 +46,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.0,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.1,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -91,7 +91,7 @@ esphome:
               }
               id(gate_ble_status).set_value("ERR:NO_SESSION");
             });
-            id(gate_live).on_read([](uint16_t conn_id) {
+            auto snapshot = [](uint16_t conn_id) {
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id || id(gate_ble_closing)[i] ||
@@ -100,7 +100,11 @@ esphome:
                 data=gate_streams[i].frame(gate_mac,key,id(gate_decoder_state));
                 break;
               }
-              id(gate_live).set_value(std::move(data));
+              return data;
+            };
+            id(gate_signal).set_live(id(gate_live), snapshot);
+            id(gate_live).on_read([snapshot](uint16_t conn_id) {
+              id(gate_live).set_value(snapshot(conn_id));
             });
             id(gate_ble_device_state).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
@@ -535,8 +539,7 @@ esp32_ble_server:
                   }
                 }
 
-        # Append to preserve all existing handles. A read after subscription
-        # covers transitions between the signed snapshot and CCCD activation.
+        # Append to preserve existing handles. Push on CCCD enable, read on loss.
         - id: gate_live
           uuid: b1b2c3d4-e5f6-7890-abcd-ef123456789e
           write: true
