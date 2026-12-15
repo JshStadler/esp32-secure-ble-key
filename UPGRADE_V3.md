@@ -57,7 +57,7 @@ installation. Only `ble_psk` is used as the BLE owner key. The former
 through Manage access. Review any automations that used
 the old event names. See the [Home Assistant setup](ESPHome_Gate_Firmware/README.md).
 
-With ESPHome 2026.10.0, run these commands from the configuration directory
+With ESPHome 2026.11.3, run these commands from the configuration directory
 or use the ESPHome dashboard to validate and install.
 
 ```powershell
@@ -66,7 +66,7 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.5.2-live` after restart. The gate must be compiled locally
+`gate-ble-v3.5.3-live` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone

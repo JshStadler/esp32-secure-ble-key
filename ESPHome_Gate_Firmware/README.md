@@ -19,7 +19,7 @@ or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
 Copy the complete `ESPHome_Gate_Firmware` directory from the release. Keep
 `centurion-d5-evo-ble-v3.yaml`, `gate_mac.h`, `gate_state_v3.h`, `key_v3.h`, `access_v3.h`,
 `access_esp_v3.h`, `car_presence_v3.h` and `components/gate_ble_signal/` together. Use ESPHome
-2026.10.0, your own `secrets.yaml` and the [upgrade order](../UPGRADE_V3.md).
+2026.11.3, your own `secrets.yaml` and the [upgrade order](../UPGRADE_V3.md).
 Changing the owner PSK requires a recompile. Changing a guest does not.
 
 The production configuration preserves the installed controller identity
@@ -27,7 +27,7 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.5.2-live` and
+After boot, logs must show `gate-ble-v3.5.3-live` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
@@ -39,7 +39,7 @@ use the same LED decoder. Closing needs two qualifying intervals (165–330
 pulses/minute), opening needs three (70–145), and a steady position uses
 the 2.1-second pulse timeout. Fault patterns take precedence. There is no
 fixed post-press delay and no inferred position from relay activation.
-For 3.5.2 update both the YAML and `components/gate_ble_signal/gate_ble_signal.h`.
+When upgrading from before 3.5.2, also update `components/gate_ble_signal/gate_ble_signal.h`.
 The gate sends each status update directly to each authenticated subscriber.
 Five subscribers receive five notifications in total per state change.
 When upgrading from 3.4, copy the new `gate_state_v3.h` beside the YAML.
@@ -65,19 +65,30 @@ Open the Centurion device in Home Assistant.
 | Car BLE signal | Smoothed RSSI in dBm. Becomes unknown after 90 seconds without a match, at the next 30-second refresh. |
 | Car last seen | Seconds since a matching packet, sampled every 30 seconds. Unknown until a sighting. |
 
-The gate listens passively for one second every 12 seconds while idle, after the first
-15 seconds of boot. A gate BLE connection pauses scans until eight seconds
-after the last disconnect. Gate firmware uploads also pause them. Long
-pauses invalidate presence after five minutes. A phone that keeps its gate
-connection open can therefore prevent updates. No sighting is saved to flash.
+Gate 3.5.3 requires both the YAML and `car_presence_v3.h`. Passive scans start
+at most once every 12 seconds after a 15-second boot delay. Each scan stops
+on the first matching advertisement. With no BLE connections the gate listens
+for up to one second. With authenticated clients it requests 8.75 ms every
+35 ms for up to two seconds, about 500 ms of listening in total. ESPHome's
+automatic connection window counts outgoing BLE clients, so the gate selects
+the window using its incoming server sessions.
+
+Connecting or disconnecting pauses scans for eight seconds. The gate also
+pauses during authentication, session shutdown, firmware updates and for
+two seconds after a remote command. Interrupted scans do not count as misses.
+Five minutes without a completed scan or sighting invalidates presence.
+No sighting is saved to flash.
+
 After boot, changing the address or toggling monitoring, Home remains
 unknown until two sightings confirm the car. If five minutes of scanning
 pass without a confirmed sighting, check the address, car power, BLE
 advertising, controller range and antenna placement. A scan with no
 matches cannot establish whether an unseen car is away.
 
-ESPHome logs show aggregate 30-second counts for all packets, address
-matches, car service matches and fully accepted sightings. Other Bluetooth
+ESPHome logs show aggregate 30-second counts for packets received, address
+matches, car service matches and fully accepted sightings. A lower packet count
+is expected when scans finish early. Use **Car last seen** to check that
+fresh sightings continue during a long phone connection. Other Bluetooth
 addresses and payloads are never logged by this monitor.
 
 This is an estimate of radio visibility. Walls, radio congestion, loss of

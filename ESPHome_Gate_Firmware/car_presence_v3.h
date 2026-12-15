@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -7,6 +8,7 @@
 class CarPresence {
  public:
   enum State { UNKNOWN, HOME, AWAY };
+  enum ScanMode { IDLE, SHARED, PAUSED };
   static constexpr int64_t MISS_MS = 300000;
   static constexpr int64_t CONFIRM_MS = 90000;
   static constexpr int64_t PERIOD_MS = 12000;
@@ -33,26 +35,43 @@ class CarPresence {
 
   void enable(bool enabled) { if (enabled_ != enabled) configure(target_, enabled); }
   bool can_scan() const { return enabled_ && valid_; }
-  bool permitted(int64_t now, bool connected) const {
-    return can_scan() && !connected && now >= resume_at_;
+  // ESPHome's tracker counts outgoing BLE clients. Phones and watches are
+  // incoming GATT server links, so use the gate's own session slots.
+  static ScanMode mode(const std::array<uint16_t, 5> &connections,
+                       const std::array<bool, 5> &authenticated,
+                       const std::array<bool, 5> &closing) {
+    ScanMode result = IDLE;
+    for (unsigned i = 0; i < connections.size(); ++i) {
+      if (connections[i] == 65535) continue;
+      if (!authenticated[i] || closing[i]) return PAUSED;
+      result = SHARED;
+    }
+    return result;
   }
-  void pause(int64_t now) {
-    resume_at_ = now + 8000;
+  bool permitted(int64_t now, ScanMode mode) const {
+    return can_scan() && mode != PAUSED && now >= resume_at_;
+  }
+  void pause(int64_t now, int64_t delay_ms = 8000) {
+    if (now + delay_ms > resume_at_) resume_at_ = now + delay_ms;
     requested_ = -1;
   }
 
-  // One second of continuous passive listening every twelve seconds.
-  // Never charge interrupted or missing scan cycles against the car.
-  bool due(int64_t now) {
-    if (!permitted(now, false) || now < next_) return false;
+  // In 0.625 ms controller units. Spread 500 ms of listening over two
+  // seconds on a settled link, leaving gaps for connection events.
+  static constexpr unsigned interval(ScanMode mode) { return mode == SHARED ? 56 : 160; }
+  static constexpr unsigned window(ScanMode mode) { return mode == SHARED ? 14 : 160; }
+  static constexpr unsigned seconds(ScanMode mode) { return mode == SHARED ? 2 : 1; }
+  bool due(int64_t now, ScanMode mode = IDLE) {
+    if (!permitted(now, mode) || now < next_) return false;
     next_ = now + PERIOD_MS;
     requested_ = now;
+    expected_ms_ = seconds(mode) * 1000;
     return true;
   }
   void complete(int64_t now) {
     const auto started = requested_;
     requested_ = -1;
-    if (started < 0 || now-started < 900 || now-started > 3000) return;
+    if (started < 0 || now-started < expected_ms_-100 || now-started > expected_ms_+2000) return;
     last_scan_ = now;
     if (last_ >= started) return;
     if (misses_ < MISS_MS/PERIOD_MS) ++misses_;
@@ -105,6 +124,7 @@ class CarPresence {
   State state_{UNKNOWN};
   int signal_{127};
   unsigned misses_{0};
+  int expected_ms_{1000};
   int64_t resume_at_{15000}, requested_{-1}, next_{0}, last_scan_{-1};
   int64_t first_{-1}, last_{-1};
 };

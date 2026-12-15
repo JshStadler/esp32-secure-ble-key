@@ -13,8 +13,8 @@ int main() {
     assert(p.last_seen() < 0 && p.state() == CarPresence::UNKNOWN);
   }
   p.configure("aa:bb:cc:dd:ee:ff", true);
-  assert(!p.permitted(14999,false) && p.permitted(15000,false));
-  assert(!p.permitted(15000,true));
+  assert(!p.permitted(14999,CarPresence::IDLE) && p.permitted(15000,CarPresence::IDLE));
+  assert(!p.permitted(15000,CarPresence::PAUSED));
   assert(p.status(true) == "Checking" && p.matches(car));
   // An empty environment or invalid installation must not mean Away.
   auto miss = [&](int64_t t) {
@@ -35,7 +35,7 @@ int main() {
   assert(p.due(354000));
   p.pause(354500);
   p.complete(355000);
-  assert(!p.permitted(362499,false) && p.permitted(362500,false));
+  assert(!p.permitted(362499,CarPresence::IDLE) && p.permitted(362500,CarPresence::IDLE));
   assert(p.state()==CarPresence::HOME && p.status()=="Paused");
   // Discard incomplete, late, interrupted and repeated completion events.
   assert(p.due(366000));
@@ -71,5 +71,50 @@ int main() {
   assert(p.state()==CarPresence::HOME);
   miss(day50+12000*26);
   assert(p.state()==CarPresence::AWAY);
-  std::puts("Car presence filtering, timing, pauses, stale state and opt-out passed");
+  // A new client must interrupt scans even if another session is ready.
+  std::array<uint16_t,5> links{65535,65535,65535,65535,65535};
+  std::array<bool,5> auth{}, closing{};
+  auto mode = [&]() { return CarPresence::mode(links, auth, closing); };
+  assert(mode() == CarPresence::IDLE);
+  assert(CarPresence::window(mode()) == CarPresence::interval(mode()));
+  links[1] = 0;
+  assert(mode() == CarPresence::PAUSED);
+  auth[1] = true;
+  assert(mode() == CarPresence::SHARED);
+  assert(CarPresence::window(mode()) * 4 == CarPresence::interval(mode()));
+  assert(CarPresence::seconds(mode()) == 2);
+  links[4] = 9;
+  assert(mode() == CarPresence::PAUSED);
+  auth[4] = true;
+  assert(mode() == CarPresence::SHARED);
+  closing[4] = true;
+  assert(mode() == CarPresence::PAUSED);
+  links[4] = 65535;
+  CarPresence shared;
+  shared.configure(car, true);
+  shared.pause(16000);
+  shared.pause(17000,2000); // A command cannot shorten the connection guard.
+  assert(!shared.due(23999,mode()));
+  for (int t : {24000,36000}) {
+    assert(shared.due(t,mode()));
+    shared.observe(t+100,car,-94);
+    shared.complete(t+110); // Stop on first match.
+    assert(!shared.due(t+11999,mode()));
+  }
+  assert(shared.state() == CarPresence::HOME);
+  assert(shared.due(48000,mode()));
+  shared.complete(49000); // Too short for a connected scan.
+  assert(shared.due(60000,mode()));
+  shared.pause(61950,2000);
+  shared.complete(62000); // A command interrupted the scan.
+  assert(!shared.permitted(63949,mode()) && shared.permitted(63950,mode()));
+  for (int i=0; i<25; ++i) {
+    const int t = 72000+i*12000;
+    shared.tick(t);
+    assert(shared.state() == CarPresence::HOME);
+    assert(shared.due(t,mode()));
+    shared.complete(t+2000);
+  }
+  assert(shared.state() == CarPresence::AWAY);
+  std::puts("Car presence filtering, early stops, connected scanning and timeouts passed");
 }
