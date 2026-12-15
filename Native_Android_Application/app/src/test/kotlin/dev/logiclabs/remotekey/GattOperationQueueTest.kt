@@ -11,7 +11,7 @@ class GattOperationQueueTest {
         var idles = 0
         val queue = GattOperationQueue({ _, f -> timers.add(f); { timers.remove(f); Unit } }, failures::add, { idles++ })
         fun add(name: String, accepted: Boolean = true, done: () -> Unit = {}) =
-            queue.enqueue(name, { starts.add(name); accepted }, done)
+            queue.enqueue(name, { starts.add(name); accepted }, done = done)
     }
     @Test fun waitsForWriteCallbackBeforeSendingQueuedPress() {
         val r = Rig()
@@ -60,6 +60,33 @@ class GattOperationQueueTest {
         r.add("read"); r.add("press")
         r.queue.complete("read", false)
         assertEquals(listOf("read"), r.starts)
+        assertEquals(1, r.failures.size)
+    }
+    @Test fun optionalTimeoutReleasesPressAndLateCallbackCannotCompleteIt() {
+        val r = Rig()
+        val errors = mutableListOf<String>()
+        r.queue.enqueue("live", { true }, onFailure = errors::add) { fail("No callback") }
+        r.add("press")
+        val timeout = r.timers.single()
+        timeout()
+        assertEquals(listOf("press"), r.starts)
+        assertFalse(r.queue.complete("live", true))
+        timeout()
+        assertEquals(1, errors.size)
+        assertTrue(r.failures.isEmpty())
+        assertTrue(r.queue.complete("press", true))
+        assertTrue(r.timers.isEmpty())
+    }
+
+    @Test fun optionalSetupExceptionsLeaveQueueIdleAndRequiredOperationsRemainFatal() {
+        val r = Rig()
+        val errors = mutableListOf<String>()
+        r.queue.enqueue("live", { error("local failure") }, onFailure = errors::add)
+        assertEquals(1, errors.size)
+        assertEquals(1, r.idles)
+        assertTrue(r.timers.isEmpty())
+        r.add("required subscription")
+        r.queue.complete("required subscription", false)
         assertEquals(1, r.failures.size)
     }
 }

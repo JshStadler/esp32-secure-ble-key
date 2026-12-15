@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.5.1-live"
+  gate_ble_build: "gate-ble-v3.5.2-live"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -46,7 +46,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.1,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.2,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -67,9 +67,7 @@ esphome:
               }
               id(gate_access).set_value(std::vector<uint8_t>{});
             });
-            // ESPHome's normal notify() broadcasts one shared value to every
-            // subscriber. For five secure sessions, populate the characteristic
-            // immediately before each connection-specific read instead.
+            // Populate each response for the connection that requested it.
             id(gate_ble_challenge).on_read([](uint16_t conn_id) {
               for (size_t slot = 0; slot < id(gate_ble_conn_ids).size(); ++slot) {
                 if (id(gate_ble_conn_ids)[slot] == conn_id) {
@@ -719,15 +717,7 @@ script:
       - lambda: |-
           if (value == id(gate_decoder_state) || value < 0 || value > 7) return;
           id(gate_decoder_state) = value;
-          for (size_t i=0; i<5; ++i) {
-            if (id(gate_ble_conn_ids)[i]==65535 || !id(gate_ble_authenticated)[i] ||
-                id(gate_ble_closing)[i] || !gate_streams[i].active) continue;
-            auto key=rk_select(&rk_db,R"owner(${gate_owner})owner",id(gate_principal)[i]);
-            auto data=gate_streams[i].frame(gate_mac,key,value);
-            if (data.empty()) continue;
-            id(gate_live).set_value(std::move(data));
-            id(gate_live).notify();
-          }
+          id(gate_signal).publish_state();
 
   - id: gate_publish_closed
     mode: restart

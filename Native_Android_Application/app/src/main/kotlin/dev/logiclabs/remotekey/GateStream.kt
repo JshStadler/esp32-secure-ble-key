@@ -2,7 +2,7 @@ package dev.logiclabs.remotekey
 
 import java.security.MessageDigest
 
-/** ESPHome shares notifications. Only the intended connection can open one. */
+/** Accept only authenticated frames for this connection, including from older shared streams. */
 internal class GateStream(seed: ByteArray, private val key: String) {
     companion object {
         val states = listOf("Unknown", "Closed", "Open", "Opening", "Closing",

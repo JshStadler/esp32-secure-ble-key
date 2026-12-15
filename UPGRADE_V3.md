@@ -66,13 +66,13 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.5.1-live` after restart. The gate must be compiled locally
+`gate-ble-v3.5.2-live` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone
 
 Update Play installations through the testing track. For a matching local signature,
-install `Android/Remote-Key-v3.5.1.apk` without clearing app data. The AAB is for store distribution. On a fresh
+install the matching release APK without clearing app data. The AAB is for store distribution. On a fresh
 install, grant Bluetooth access and add a Standalone device for Car and an
 ESPHome device for Gate. Check the selected device and key for each card.
 Saving a key and authenticating a device do not press the remote.

@@ -5,6 +5,7 @@ uint32_t esphome::test_now = 0;
 int test_requests = 0, test_enqueue_result = ESP_OK;
 using esphome::gate_ble_signal::GateBLESignal;
 const std::vector<uint8_t> REQUEST{1, 2, 3, 4, 5, 6, 7, 8};
+static bool authorized[5]{false, false, false, true, false};
 
 static void connect(GateBLESignal &signal, uint16_t conn, uint8_t address) {
   esp_ble_gatts_cb_param_t param{};
@@ -32,7 +33,7 @@ int main() {
   for (uint16_t i = 0; i < 5; ++i) connect(signal, i, i + 10);
   esphome::esp32_ble_server::BLECharacteristic live;
   signal.set_live(&live, [](uint16_t conn) {
-    return conn == 3 ? std::vector<uint8_t>(20, 42) : std::vector<uint8_t>{};
+    return authorized[conn] ? std::vector<uint8_t>(20, 42 + conn) : std::vector<uint8_t>{};
   });
   esp_ble_gatts_cb_param_t p{};
   p.add_char = {ESP_GATT_OK, 158, 10, 31};
@@ -59,6 +60,27 @@ int main() {
   write();
   assert(pushes == 1);
   connect(signal, 3, 13);
+  signal.publish_state();
+  assert(pushes == 1);  // Reused ID must explicitly resubscribe.
+  for (uint16_t i = 0; i < 5; ++i) {
+    authorized[i] = true;
+    p.write.conn_id = i;
+    write();
+    deliveries[i] = 0;
+  }
+  assert(pushes == 6);
+  signal.publish_state();
+  assert(pushes == 11);
+  for (int count : deliveries) assert(count == 1);
+  p.write.conn_id = 1;
+  p.write.value[0] = 0;
+  write();
+  authorized[2] = false;
+  disconnect(signal, 4);
+  connect(signal, 4, 14);
+  signal.publish_state();
+  assert(pushes == 13 && deliveries[0] == 2 && deliveries[3] == 2);
+  assert(deliveries[1] == 1 && deliveries[2] == 1 && deliveries[4] == 1);
   assert(test_requests == 0);  // Connection setup must never poll RSSI.
   assert(signal.read(50).empty());
   signal.request(0, REQUEST);
@@ -104,6 +126,8 @@ int main() {
   test_enqueue_result = 0;
   signal.request(4, REQUEST);
   signal.ble_before_disabled_event_handler();
+  signal.publish_state();
+  assert(pushes == 13);
   complete(signal, 14, -10);
   assert(signal.read(4).empty());
   connect(signal, 4, 14);

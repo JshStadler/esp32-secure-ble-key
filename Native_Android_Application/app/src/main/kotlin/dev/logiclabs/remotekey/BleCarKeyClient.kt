@@ -59,7 +59,9 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private var otaStatus: BluetoothGattCharacteristic? = null
     private var live: BluetoothGattCharacteristic? = null
     private var stream: GateStream? = null
-    private var subscribed = false
+    private var subscriptionAttempted = false
+    private var snapshotOnly = false
+    private var lastGateState: String? = null
     private var pushedDuringCommand = false
     private var deviceState: BluetoothGattCharacteristic? = null
     private val recovery = PressRecovery()
@@ -317,7 +319,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             }
         }
     }
-    private fun enableNotifications(g: BluetoothGatt, c: BluetoothGattCharacteristic, done: () -> Unit = {}) {
+    private fun enableNotifications(g: BluetoothGatt, c: BluetoothGattCharacteristic,
+                                    onFailure: ((String) -> Unit)? = null, done: () -> Unit = {}) {
         if (stopped || gatt !== g) return
         queue.enqueue("notify:${c.uuid}", {
             val descriptor = c.getDescriptor(CCCD_UUID)
@@ -329,7 +332,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
                 @Suppress("DEPRECATION")
                 g.writeDescriptor(descriptor)
             }
-        }, done)
+        }, onFailure, done)
     }
     private fun subscribeMaintenance() {
         if (maintenanceSubscribed) return
@@ -370,9 +373,9 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         }
     }
 
-    private fun read(c: BluetoothGattCharacteristic, done: (ByteArray) -> Unit) {
+    private fun read(c: BluetoothGattCharacteristic, onFailure: ((String) -> Unit)? = null, done: (ByteArray) -> Unit) {
         val g = gatt ?: return
-        if (!stopped) queue.enqueue("read:${c.uuid}", { g.readCharacteristic(c) }) { done(readValue) }
+        if (!stopped) queue.enqueue("read:${c.uuid}", { g.readCharacteristic(c) }, onFailure) { done(readValue) }
     }
     private fun readChallenge() {
         val c = challenge ?: return
@@ -579,8 +582,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         }
         request.gateSnapshot?.let {
             if (freshConnection) stream = GateStream(requireNotNull(nonce), psk)
-            else if (subscribed) stream?.snapshotReceived()
-            if (!pushedDuringCommand) listener.onDeviceState(it)
+            else if (subscriptionAttempted) stream?.snapshotReceived()
+            if (!pushedDuringCommand) showGateState(it)
         }
         if (request.op != KeyExchange.PROVE) {
             recovery.clear()
@@ -597,12 +600,12 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         // Dispatch an already queued tap before optional state setup.
         publishReady()
         if (freshConnection && live == null) legacyGateState()
-        if (!stopped && !subscribed && exchange == null) {
+        if (!stopped && !subscriptionAttempted && exchange == null) {
             val c = live ?: return
             val g = gatt ?: return
-            if (c.getDescriptor(CCCD_UUID) == null) return
-            subscribed = true
-            enableNotifications(g, c) {
+            subscriptionAttempted = true
+            listener.onReadyChanged(false)
+            enableNotifications(g, c, ::gateStatusUnavailable) {
                 // A notification can beat the descriptor callback. Never hold
                 // the ATT queue while waiting, or queue behind a button press.
                 val current = stream ?: return@enableNotifications
@@ -619,13 +622,30 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         }
         diagnostic("No initial gate notification, reading snapshot once")
         listener.onReadyChanged(false)
-        read(c, ::receiveGateState)
+        read(c, ::gateStatusUnavailable) {
+            receiveGateState(it)
+            if (current.needsSnapshot) gateStatusUnavailable("Unverified initial snapshot")
+        }
+    }
+
+    private fun gateStatusUnavailable(reason: String) {
+        // A verified push may have arrived before a delayed descriptor or read failure.
+        if (stream?.needsSnapshot != true) return
+        diagnostic("Live gate status unavailable, keeping button access: $reason")
+        snapshotOnly = true
+        lastGateState?.let(::showGateState)
+    }
+
+    private fun showGateState(state: String) {
+        lastGateState = state
+        listener.onDeviceState(if (snapshotOnly) "Last known: $state" else state)
     }
 
     private fun receiveGateState(frame: ByteArray) {
         stream?.receive(frame)?.let {
             if (exchange != null) pushedDuringCommand = true
-            listener.onDeviceState(it)
+            snapshotOnly = false
+            showGateState(it)
         }
     }
 
@@ -663,7 +683,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
                 @Suppress("DEPRECATION")
                 run { c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT; c.value = value; g.writeCharacteristic(c) }
             }
-        }, done)
+        }, done = done)
     }
     fun updatePsk(newPsk: String): Boolean {
         if (compact) { listener.onPskUpdateResult(false, "Reconnect with a larger BLE packet size to change the PSK."); return true }
@@ -829,7 +849,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         challenge = null; command = null; status = null; pskUpdate = null
         compact = false
         otaControl = null; otaData = null; otaStatus = null; deviceState = null
-        live = null; stream = null; subscribed = false
+        live = null; stream = null; subscriptionAttempted = false
+        snapshotOnly = false; lastGateState = null
         exchange = null
         phoneRssi = null; phoneRssiRequest.reset()
         nonce = null; ready = false; securePskSupported = false; healthSupported = false; gateSignalSupported = false; gateFirmware = null; radioSupported = false; radioPowerSupported = false; radioDualPowerSupported = false

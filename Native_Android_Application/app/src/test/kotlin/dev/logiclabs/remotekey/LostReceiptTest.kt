@@ -13,6 +13,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowBluetoothGatt
 import java.time.Duration
 
@@ -25,11 +26,25 @@ class LostReceiptTest {
     class Gatt : ShadowBluetoothGatt() {
         var mtuLimit = 517
         var dropChallenge = false
+        var subscriptionResult: Int? = BluetoothGatt.GATT_SUCCESS
+        var subscriptions = 0
+        var liveReads = 0
+        @Implementation
+        override fun writeDescriptor(d: BluetoothGattDescriptor, value: ByteArray): Int {
+            subscriptions++
+            subscriptionResult?.let { gattCallback.onDescriptorWrite(link, d, it) }
+            return BluetoothStatusCodes.SUCCESS
+        }
+        @RealObject private lateinit var link: BluetoothGatt
         @Implementation
         override fun requestMtu(mtu: Int) = super.requestMtu(minOf(mtu, mtuLimit))
 
         @Implementation
         fun readCharacteristic(c: BluetoothGattCharacteristic): Boolean {
+            if (c.uuid == BleDeviceProfiles.GATE.liveUuid) {
+                liveReads++
+                return false
+            }
             if (dropChallenge && c.uuid == BleDeviceProfiles.GATE.challengeUuid) return true
             if (c.uuid == BleDeviceProfiles.GATE.statusUuid || c.uuid.toString().endsWith("789d")) {
                 android.os.Handler(Looper.getMainLooper()).postDelayed({ readIncomingCharacteristic(c) }, 30)
@@ -47,10 +62,11 @@ class LostReceiptTest {
     private val results = mutableListOf<String>()
     private var checking = 0
     private var ready = false
+    private var gateState = ""
 
     private val listener = object : BleCarKeyClient.Listener {
         override fun onDeviceAddress(address: String) {}
-        override fun onDeviceState(state: String) {}
+        override fun onDeviceState(state: String) { gateState = state }
         override fun onReadyChanged(ready: Boolean) { this@LostReceiptTest.ready = ready }
         override fun onCheckingReceipt() { checking++ }
         override fun onCommandResult(success: Boolean, message: String) { results += message }
@@ -63,15 +79,21 @@ class LostReceiptTest {
 
     private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
-    private inner class Gate(val link: BluetoothGatt, seed: Int, mtu: Int = 517) {
+    private inner class Gate(val link: BluetoothGatt, seed: Int, mtu: Int = 517, val live: Boolean = false) {
         val service = BluetoothGattService(profile.serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         fun characteristic(uuid: java.util.UUID) = BluetoothGattCharacteristic(uuid, 10, 17).also { service.addCharacteristic(it) }
         val nonce = characteristic(profile.challengeUuid)
         val status = characteristic(profile.statusUuid)
         val access = characteristic(java.util.UUID.fromString(profile.commandUuid.toString().dropLast(2) + "9d"))
         init {
+            val caps = if (live) ",live1" else ""
             characteristic(profile.identityUuid).value = ByteArray(16) { (seed + it).toByte() } +
-                "blekey|3|gate-main|gate|press,key3,access1".toByteArray()
+                "blekey|3|gate-main|gate|press,key3,access1$caps".toByteArray()
+            if (live) {
+                val c = characteristic(profile.liveUuid)
+                c.addDescriptor(BluetoothGattDescriptor(java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 16))
+                shadowOf(link).allowCharacteristicNotification(c)
+            }
             characteristic(profile.commandUuid)
             nonce.value = ByteArray(16) { (seed + it).toByte() }
             (shadowOf(link) as Gatt).mtuLimit = mtu
@@ -100,7 +122,7 @@ class LostReceiptTest {
                 }
             }
             writes += request
-            val binding = if (frame.size != 33 && slot == 0) "gate-main-press" else "gate-main"
+            val binding = (if (live) "gate-live" else "gate-main") + if (frame.size != 33 && slot == 0) "-press" else ""
             val body = "\u0000$binding\u0000".toByteArray() + request + nonce.value
             val size = if (request[0].toInt() == 0x35) 12 else 16
             assertArrayEquals(CarKeyProtocol.hmac("BLEKEY-V3".toByteArray() + body, key).copyOf(size),
@@ -113,6 +135,60 @@ class LostReceiptTest {
 
     @Test fun lostResultReconnectsWithQueryOnlyAndIgnoresLateOldLink() = runLoss(2, "Pressed")
     @Test fun restartedEspLeavesOutcomeUncertainWithoutReplaying() = runLoss(0, "Unable to confirm — check the device")
+
+    @Test fun failedGateSubscriptionPreservesAuthenticatedPress() = runLiveFailure(BluetoothGatt.GATT_FAILURE)
+    @Test fun missingDescriptorCallbackPreservesCompactPress() = runLiveFailure(null, mtu = 23)
+    @Test fun failedInitialSyncReadPreservesAuthenticatedPress() = runLiveFailure(BluetoothGatt.GATT_SUCCESS)
+
+    @Test fun verifiedPushBeforeMissingDescriptorCallbackKeepsLiveStatus() {
+        val client = client()
+        try {
+            client.start(key, address, true)
+            val gate = Gate(client.link(), 1, live = true)
+            val gatt = shadowOf(gate.link) as Gatt
+            gatt.subscriptionResult = null
+            gate.capture(0x16)
+            advance(50)
+            assertFalse(ready)
+            val c = gate.service.getCharacteristic(profile.liveUuid)
+            val counter = byteArrayOf(0, 0, 1)
+            val base = "GATE-V3".toByteArray()
+            val tail = gate.nonce.value + counter
+            val mask = CarKeyProtocol.hmac(base + 0.toByte() + tail, key)
+            val code = (mask[0].toInt() xor 3).toByte()
+            val tag = CarKeyProtocol.hmac(base + 1.toByte() + tail + code, key)
+            gatt.gattCallback.onCharacteristicChanged(gate.link, c, counter + code + tag.copyOf(16))
+            advance(1700)
+            assertTrue(ready)
+            assertEquals("Opening", gateState)
+            assertEquals(0, gatt.liveReads)
+            assertSame(gate.link, client.link())
+        } finally { client.stop() }
+    }
+
+    private fun runLiveFailure(result: Int?, mtu: Int = 517) {
+        val client = client()
+        try {
+            client.start(key, address, true)
+            val gate = Gate(client.link(), 1, mtu, live = true)
+            val gatt = shadowOf(gate.link) as Gatt
+            gatt.subscriptionResult = result
+            gate.capture(0x16)
+            advance(1700)
+            assertTrue(ready)
+            assertSame(gate.link, client.link())
+            assertEquals("Last known: Closed", gateState)
+            assertEquals(if (result == BluetoothGatt.GATT_SUCCESS) 1 else 0, gatt.liveReads)
+            client.press()
+            advance(5)
+            gate.capture(0x22)
+            advance(50)
+            assertEquals(listOf("Pressed"), results)
+            assertEquals("Last known: Open", gateState)
+            assertTrue(ready)
+            assertEquals(1, gatt.subscriptions)
+        } finally { client.stop() }
+    }
 
     private fun client(): BleCarKeyClient {
         val app = RuntimeEnvironment.getApplication()

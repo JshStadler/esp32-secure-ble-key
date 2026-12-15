@@ -19,6 +19,12 @@ class GateBLESignal : public Component {
     snapshot_ = snapshot;
   }
 
+  void publish_state() {
+    for (const auto &session : sessions_) {
+      if (session.subscribed) send_snapshot_(session.conn);
+    }
+  }
+
   void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t iface,
                            esp_ble_gatts_cb_param_t *param) {
     if (server_ == nullptr || iface != server_->get_gatts_if()) return;
@@ -43,12 +49,10 @@ class GateBLESignal : public Component {
       }
     } else if (event == ESP_GATTS_WRITE_EVT && cccd_ && param->write.handle == cccd_) {
       const auto &w = param->write;
-      if (w.is_prep || w.offset || w.len != 2 || w.value[0] != 1 || w.value[1] != 0 ||
-          !find_(w.conn_id) || !snapshot_) return;
-      // Unicast the initial frame. A dropped notification falls back to one read.
-      auto frame = snapshot_(w.conn_id);
-      if (frame.size() == 20)
-        esp_ble_gatts_send_indicate(iface, w.conn_id, value_, frame.size(), frame.data(), false);
+      auto *session = find_(w.conn_id);
+      if (!session || w.is_prep || w.offset || w.len != 2) return;
+      session->subscribed = w.value[0] == 1 && w.value[1] == 0;
+      if (session->subscribed) send_snapshot_(session->conn);
     } else if (event == ESP_GATTS_CONNECT_EVT) {
       for (auto &session : sessions_) {
         if (session.conn != NO_CONNECTION) continue;
@@ -129,7 +133,16 @@ class GateBLESignal : public Component {
     std::array<uint8_t, 8> request{};
     uint8_t state{UNAVAILABLE};
     int8_t rssi{127};
+    bool subscribed{false};
   };
+  void send_snapshot_(uint16_t conn) {
+    if (!snapshot_ || !value_ || !cccd_) return;
+    // Recheck the current session and credential for every recipient. A
+    // missing key or a failed send must not suppress another client's update.
+    auto frame = snapshot_(conn);
+    if (frame.size() == 20)
+      esp_ble_gatts_send_indicate(server_->get_gatts_if(), conn, value_, frame.size(), frame.data(), false);
+  }
   Session *find_(uint16_t conn) {
     for (auto &session : sessions_) if (session.conn == conn && conn != NO_CONNECTION) return &session;
     return nullptr;

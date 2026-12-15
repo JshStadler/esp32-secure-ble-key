@@ -3,8 +3,8 @@
 #include <array>
 #include <vector>
 
-// Per-connection stream. ESPHome broadcasts a characteristic to all subscribers,
-// so protect each frame separately. The seed is the first verified ACK's next nonce,
+// Per-connection stream. Protect each unicast frame separately.
+// The seed is the first verified ACK's next nonce,
 // independent of subsequent challenge reads and administrative traffic.
 struct GateStateStream {
     std::array<uint8_t,16> seed{};

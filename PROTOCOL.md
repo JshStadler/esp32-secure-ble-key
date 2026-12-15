@@ -207,12 +207,22 @@ body = counter || (state XOR mask)
 frame = body || HMAC-SHA256(key, "GATE-V3" || 01 || seed || body)[0:16]
 ```
 
-ESPHome can deliver frames to multiple subscribers. Ignore invalid tags,
+From 3.5.2 the gate sends one frame per subscribed, authenticated connection
+on a state change. It checks the live session and key again before each send.
+Disabling notifications or disconnecting clears the subscription. Earlier
+firmware can deliver frames for other sessions. Ignore invalid tags,
 other sessions, unknown codes, duplicates and old counters. Never wrap the counter.
 Invalid frames do not advance it. State changes are advisory, with no relay
 or permission effects. A missed notification can leave the last reading visible
 until another change, a new receipt or a reconnect. The stream does not
 refresh the idle deadline. No timing or proximity guarantee is implied.
+
+Android treats only the live subscription and the one-time catch-up read as
+optional. If either fails or its callback takes longer than 1.5 seconds,
+button use continues on the authenticated link. Until a verified live frame
+arrives, the card labels signed snapshots as last known. The next connection
+tries the subscription again. Authentication, command receipts and maintenance
+retain their normal failure handling.
 
 ## On-demand Car health (v2.7.0)
 

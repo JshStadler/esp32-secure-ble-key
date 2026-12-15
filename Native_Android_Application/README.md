@@ -6,7 +6,10 @@ the separately identified Car and Gate devices without a Flutter runtime.
 At MTU 36 or above the app uses full commands. At MTU 23–35 it uses the
 [compact format](../PROTOCOL.md#compact-commands) for press-only access,
 including with an owner key. Both paths show authenticated gate state immediately
-with Gate 3.5. The app subscribes once and checks the snapshot after subscription.
+with Gate 3.5. The app subscribes once, including for widget connections.
+If live status setup fails, the button still works and the card shows the
+last known state from the most recent verified reply. A verified push restores
+live display. Reconnecting also retries subscription.
 Older gates use a read on connection and periodic reads at full MTU.
 Credential administration and maintenance need a larger MTU. Each command uses one write.
 A reconnect can check the original press receipt across either format.

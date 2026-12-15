@@ -10,10 +10,14 @@ namespace esphome::esp32_ble {
 struct ESPBTUUID { static int from_uuid(int uuid) { return uuid; } };
 }
 inline int pushes = 0;
+inline int deliveries[5]{};
 inline uint16_t target_conn = 0, target_value = 0;
 inline int esp_ble_gatts_send_indicate(esp_gatt_if_t, uint16_t conn, uint16_t attr,
                                        uint16_t len, uint8_t *data, bool ack) {
-  if (!ack && len == 20 && data[0] == 42) ++pushes;
+  if (!ack && len == 20 && conn < 5 && data[0] == 42 + conn) {
+    ++pushes;
+    ++deliveries[conn];
+  }
   target_conn = conn;
   target_value = attr;
   return ESP_OK;
