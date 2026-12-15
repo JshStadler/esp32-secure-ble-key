@@ -293,6 +293,27 @@ class ConcurrentWidgetPressTest {
         connections.getValue("car").ready()
         assertEquals(1, connections.getValue("car").presses)
     }
+    @Test fun gatePushesChangeOnlyTheReadingAndNeverExtendTheWidgetConnection() = withService { service, intent, connections ->
+        service.onStartCommand(intent(BleDeviceProfiles.GATE, "gate-a"), 0, 1)
+        val link = connections.getValue("gate")
+        link.ready()
+        link.listener.onDeviceState("Closed")
+        assertEquals("Sending…", PressWidgetProvider.currentMessage("gate"))
+        link.complete()
+        link.listener.onDeviceState("Opening")
+        assertTrue(PressWidgetProvider.currentMessage("gate").startsWith("Pressed"))
+        assertEquals("Opening", PressWidgetProvider.currentDeviceState("gate"))
+        assertNull(PressWidgetProvider.currentDeviceState("car"))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        link.listener.onDeviceState("Open")
+        assertTrue(PressWidgetProvider.currentMessage("gate").startsWith("Ready"))
+        assertEquals("Open", PressWidgetProvider.currentDeviceState("gate"))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
+        assertTrue(link.stopped)
+        link.listener.onDeviceState("Closing")
+        assertNull(PressWidgetProvider.currentDeviceState("gate"))
+        assertEquals(1, link.presses)
+    }
     @Test fun completingAndExpiringOneWarmConnectionKeepsTheOtherDeviceAlive() = withService { service, intent, connections ->
         service.onStartCommand(intent(BleDeviceProfiles.GATE, "gate-a"), 0, 1)
         connections.getValue("gate").ready(); connections.getValue("gate").complete()

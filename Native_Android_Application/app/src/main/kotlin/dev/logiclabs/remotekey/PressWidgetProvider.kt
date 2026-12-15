@@ -31,17 +31,36 @@ class PressWidgetProvider : AppWidgetProvider() {
         private const val PREFS = "press_widgets"
         private data class Status(val message: String, val busy: Boolean, val cancellationId: String?, val expires: Long)
         private val statuses = mutableMapOf<String, Status>()
-        private val connections = mutableMapOf<String, MutableSet<String>>()
+        // Each owner contributes a reading only for the lifetime of its connection.
+        private val connections = mutableMapOf<String, LinkedHashMap<String, String?>>()
+        private val pendingReadings = mutableSetOf<String>()
         private val resets = mutableMapOf<String, Runnable>()
         private val handler = Handler(Looper.getMainLooper())
         internal fun isConnected(profileId: String) = connections[profileId]?.isNotEmpty() == true
         fun connection(context: Context, profileId: String, owner: String, connected: Boolean) {
-            val owners = connections.getOrPut(profileId) { mutableSetOf() }
-            val changed = if (connected) owners.add(owner) else owners.remove(owner)
+            if (connected == (owner in connections[profileId].orEmpty())) return
+            val owners = connections.getOrPut(profileId) { linkedMapOf() }
+            if (connected) owners[owner] = null else owners.remove(owner)
             if (owners.isEmpty()) connections.remove(profileId)
-            if (changed) refresh(context, profileId)
+            refresh(context, profileId)
         }
+        internal fun deviceState(context: Context, profileId: String, owner: String, state: String) {
+            val owners = connections[profileId] ?: return
+            if (owner !in owners) return
+            val previous = currentDeviceState(profileId)
+            // Put the newest reading last, even when it matches this owner's prior reading.
+            owners.remove(owner)
+            owners[owner] = state.trim().takeIf { it.isNotEmpty() }
+            // A receipt delivers position just before the command result. Let the
+            // result render both in one pass without delaying the BLE callback.
+            if (previous != currentDeviceState(profileId) && pendingReadings.add(profileId)) {
+                val app = context.applicationContext
+                handler.post { if (profileId in pendingReadings) refresh(app, profileId) }
+            }
+        }
+        internal fun currentDeviceState(profileId: String) = connections[profileId]?.values?.lastOrNull { it != null }
         private fun refresh(context: Context, profileId: String) {
+            pendingReadings.remove(profileId)
             AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, PressWidgetProvider::class.java))
                 .filter { deviceId(context, it) == profileId }.forEach { render(context, it) }
         }
@@ -119,6 +138,7 @@ class PressWidgetProvider : AppWidgetProvider() {
             working: Boolean, compact: Boolean, cancellationId: String? = null, connected: Boolean = false,
             iconOnly: Boolean = false): RemoteViews {
             val tone = WidgetStatusText.tone(displayedMessage, connected)
+            val state = if (connected && profile != null) currentDeviceState(profile.id) else null
             val idleColor = WidgetBackground.color(background(context, widgetId))
             val accent = if (tone == WidgetStatusText.Tone.IDLE) WidgetBackground.accent(idleColor) else tone.accent
             val intent = if (profile == null) Intent(context, PressWidgetConfigureActivity::class.java)
@@ -133,10 +153,25 @@ class PressWidgetProvider : AppWidgetProvider() {
             return RemoteViews(context.packageName, if (iconOnly) R.layout.press_widget_icon else R.layout.press_widget).apply {
                 val compactFeedback = compact && profile != null && WidgetStatusText.replacesCompactName(displayedMessage)
                 setTextViewText(R.id.widget_name, profile?.displayName ?: "Remote Key")
-                setInt(R.id.widget_name, "setMaxLines", if (compact) 1 else 2)
+                setInt(R.id.widget_name, "setMaxLines", if (compact || state != null) 1 else 2)
                 setTextViewTextSize(R.id.widget_name, android.util.TypedValue.COMPLEX_UNIT_SP, if (compactFeedback) 12f else 14f)
                 setViewVisibility(R.id.widget_name, if (iconOnly) View.GONE else View.VISIBLE)
-                setViewVisibility(R.id.widget_status, if (compact || iconOnly) View.GONE else View.VISIBLE)
+                val showStatus = !compact && !iconOnly && (state == null || displayedMessage != "Connected")
+                setViewVisibility(R.id.widget_status, if (showStatus) View.VISIBLE else View.GONE)
+                if (!iconOnly) {
+                    setViewVisibility(R.id.widget_device_state, if (state == null) View.GONE else View.VISIBLE)
+                    setTextViewText(R.id.widget_device_state, if (compact) state?.let(WidgetStatusText::compactState) else state)
+                    setTextColor(R.id.widget_device_state, accent)
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        val iconSize = when {
+                            state == null -> 40f
+                            !compact -> 28f
+                            context.resources.configuration.fontScale >= 1.5f -> 12f
+                            else -> 24f
+                        }
+                        setViewLayoutHeight(R.id.widget_icon, iconSize, android.util.TypedValue.COMPLEX_UNIT_DIP)
+                    }
+                }
                 if (compactFeedback) setTextViewText(R.id.widget_name, WidgetStatusText.compactLabel(displayedMessage))
                 setInt(R.id.widget_press, "setBackgroundResource", tone.background)
                 if (android.os.Build.VERSION.SDK_INT >= 31) setColorStateList(R.id.widget_press, "setBackgroundTintList",
@@ -146,11 +181,12 @@ class PressWidgetProvider : AppWidgetProvider() {
                 setTextColor(R.id.widget_status, accent)
                 setTextViewText(R.id.widget_status, if (profile == null) "Choose a device" else WidgetStatusText.label(displayedMessage))
                 if (iconOnly) {
+                    val stateBadge = WidgetStatusText.stateBadge(state)
                     val badge = when (tone) {
                         WidgetStatusText.Tone.CONNECTING, WidgetStatusText.Tone.SENDING -> R.drawable.ic_widget_wait
-                        WidgetStatusText.Tone.CONFIRMED -> R.drawable.ic_check
+                        WidgetStatusText.Tone.CONFIRMED -> stateBadge ?: R.drawable.ic_check
                         WidgetStatusText.Tone.ERROR -> R.drawable.ic_error
-                        else -> null
+                        else -> stateBadge
                     }
                     setViewVisibility(R.id.widget_badge, if (badge == null) View.GONE else View.VISIBLE)
                     if (badge != null) setImageViewIcon(R.id.widget_badge,
@@ -162,7 +198,8 @@ class PressWidgetProvider : AppWidgetProvider() {
                 setBoolean(R.id.widget_press, "setEnabled", true)
                 setOnClickPendingIntent(R.id.widget_press, click)
                 val action = if (canCancel) "Tap to cancel before sending; connection will continue" else if (working) "Already sending; cannot cancel" else "Tap to press"
-                setContentDescription(R.id.widget_press, "${profile?.displayName ?: "Remote Key"}: $displayedMessage. $action")
+                val description = listOfNotNull(profile?.displayName ?: "Remote Key", state, displayedMessage, action)
+                setContentDescription(R.id.widget_press, description.joinToString(". "))
             }
         }
     }

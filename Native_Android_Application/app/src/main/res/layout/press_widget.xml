@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_press"
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:padding="8dp" android:gravity="center"
@@ -8,6 +9,11 @@
         android:src="@drawable/ic_key_notification" android:importantForAccessibility="no" android:layout_marginBottom="4dp" />
     <TextView android:id="@+id/widget_name" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="Remote Key" android:gravity="center" android:textColor="#FFFFFF" android:textSize="14sp" android:textStyle="bold" android:maxLines="2" android:ellipsize="end" />
+    <!-- The widget provider is only enabled on Android 12 and newer. -->
+    <TextView android:id="@+id/widget_device_state" android:layout_width="match_parent" android:layout_height="26dp" tools:targetApi="31"
+        android:visibility="gone" android:gravity="center" android:textStyle="bold" android:maxLines="1"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10dp" android:autoSizeMaxTextSize="16sp"
+        android:autoSizeStepGranularity="1dp" />
     <TextView android:id="@+id/widget_status" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="Tap to press" android:gravity="center" android:textColor="#B8BAC6" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
 </LinearLayout>

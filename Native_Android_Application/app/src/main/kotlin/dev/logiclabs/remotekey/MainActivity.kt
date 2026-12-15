@@ -806,6 +806,7 @@ class MainActivity : ThemedActivity() {
             if (!current()) return@runOnUiThread
             val normalized = state.trim().lowercase().replaceFirstChar { it.uppercase() }
             runtimes.getValue(profile.id).deviceState = normalized
+            PressWidgetProvider.deviceState(this@MainActivity, profile.id, widgetConnectionOwner, state)
             updateDeviceView(profile.id)
         }
 

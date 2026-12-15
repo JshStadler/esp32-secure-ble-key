@@ -8,7 +8,7 @@ without a cloud account. The car project does not control ignition.
 ## Live gate status in 3.5
 
 Install the [gate firmware](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/gate-v3.5.2)
-first, then [Android 3.5](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.2)
+first, then [Android 3.5.3](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.3)
 and BLE Gate Key 3.5. Use the ZIP for a complete ESPHome project.
 Keep your private settings and follow the [gate installation guide](ESPHome_Gate_Firmware/README.md).
 Car firmware 3.4.x and BLE Car Key 3.3.x
@@ -22,6 +22,8 @@ before replacing any apps. Keep a physical remote available during setup.
   read covers a missed first update. Waiting for it does not block a press.
 - In 3.5.2 each subscriber gets only its own updates. If status setup fails,
   Android labels the last known state and keeps the button available.
+- Android 3.5.3 shows gate status on home screen widgets while connected.
+  The 1×1 widget clears its position badge on disconnect.
 - **Press accepted** confirms the controller invoked the relay. The position
   can still read **Closed** until the LED pattern confirms **Opening**.
   Check the gate directly if movement or a clear path matters.

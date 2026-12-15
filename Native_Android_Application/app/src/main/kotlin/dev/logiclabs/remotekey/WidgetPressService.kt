@@ -270,7 +270,9 @@ class WidgetPressService : Service() {
                     }
                 } }
                 override fun onDeviceAddress(address: String) { if (live()) store.put(profile.addressStoreKey, address) }
-                override fun onDeviceState(state: String) {}
+                override fun onDeviceState(state: String) {
+                    if (live()) PressWidgetProvider.deviceState(this@WidgetPressService, profile.id, "widget", state)
+                }
                 override fun onCheckingReceipt() {
                     if (live() && window.dispatched) {
                         SharedPressQueue.checking(profile.id, session)

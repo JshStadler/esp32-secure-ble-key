@@ -38,4 +38,20 @@ internal object WidgetStatusText {
         Tone.IDLE, Tone.CONNECTED -> label(message)
     }
     fun replacesCompactName(message: String) = tone(message) != Tone.IDLE
+
+    fun compactState(state: String) = when (state) {
+        "Last known: Pillar override" -> "Last: Override"
+        "Last known: Low battery" -> "Last: Low batt."
+        else -> state.replaceFirst("Last known: ", "Last: ")
+    }
+
+    fun stateBadge(state: String?): Int? = when (state?.lowercase()) {
+        null -> null
+        "open" -> R.drawable.ic_widget_open
+        "closed" -> R.drawable.ic_widget_closed
+        "opening" -> R.drawable.ic_widget_opening
+        "closing" -> R.drawable.ic_widget_closing
+        "pillar override", "no mains", "low battery" -> R.drawable.ic_error
+        else -> R.drawable.ic_widget_unknown
+    }
 }

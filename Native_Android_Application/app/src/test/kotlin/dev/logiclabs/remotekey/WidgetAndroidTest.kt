@@ -22,6 +22,112 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WidgetAndroidTest {
+    @Test fun reusingTheLauncherViewClearsTheUnknownBadgeOnDisconnect() {
+        val context = RuntimeEnvironment.getApplication()
+        fun icon() = PressWidgetProvider.views(context, 123, BleDeviceProfiles.GATE,
+            PressWidgetProvider.currentMessage("gate"), false, compact = true,
+            connected = PressWidgetProvider.isConnected("gate"), iconOnly = true)
+        PressWidgetProvider.connection(context, "gate", "app", true)
+        PressWidgetProvider.deviceState(context, "gate", "app", "Unknown")
+        val view = icon().apply(context, android.widget.FrameLayout(context))
+        assertEquals(View.VISIBLE, view.findViewById<View>(R.id.widget_badge).visibility)
+        PressWidgetProvider.connection(context, "gate", "app", false)
+        icon().reapply(context, view)
+        assertEquals(View.VISIBLE, view.findViewById<View>(R.id.widget_icon).visibility)
+        assertEquals(View.GONE, view.findViewById<View>(R.id.widget_badge).visibility)
+        assertFalse(view.contentDescription.toString().contains("Unknown"))
+    }
+    @Test fun onlyConnectedOwnersCanSupplyReadingsAndTheLastDisconnectClearsThem() {
+        val context = RuntimeEnvironment.getApplication()
+        PressWidgetProvider.connection(context, "gate", "app", true)
+        PressWidgetProvider.deviceState(context, "gate", "app", "Closed")
+        PressWidgetProvider.connection(context, "gate", "widget", true)
+        assertEquals("Closed", PressWidgetProvider.currentDeviceState("gate"))
+        PressWidgetProvider.deviceState(context, "gate", "widget", "Opening")
+        assertEquals("Opening", PressWidgetProvider.currentDeviceState("gate"))
+        PressWidgetProvider.connection(context, "gate", "app", false)
+        PressWidgetProvider.deviceState(context, "gate", "app", "Closed")
+        assertEquals("Opening", PressWidgetProvider.currentDeviceState("gate"))
+        PressWidgetProvider.connection(context, "gate", "widget", false)
+        assertNull(PressWidgetProvider.currentDeviceState("gate"))
+    }
+    @Test fun carWidgetRequiresAnActualReadingAndUsesItsOwnProfile() {
+        val context = RuntimeEnvironment.getApplication()
+        fun car() = PressWidgetProvider.views(context, 124, BleDeviceProfiles.CAR, "Pressed", false, false,
+            connected = true).apply(context, android.widget.FrameLayout(context)).findViewById<TextView>(R.id.widget_device_state)
+        PressWidgetProvider.connection(context, "car", "app", true)
+        PressWidgetProvider.connection(context, "gate", "app", true)
+        PressWidgetProvider.deviceState(context, "gate", "app", "Closed")
+        assertEquals(View.GONE, car().visibility)
+        PressWidgetProvider.deviceState(context, "car", "app", "Armed")
+        assertEquals("Armed", car().text.toString())
+        PressWidgetProvider.connection(context, "car", "app", false)
+        PressWidgetProvider.connection(context, "gate", "app", false)
+    }
+    @Test fun widgetSizesShowPositionAlongsideThePressAndClearItOnDisconnect() {
+        val context = RuntimeEnvironment.getApplication()
+        RuntimeEnvironment.setQualifiers("w360dp-h640dp-mdpi")
+        PressWidgetProvider.connection(context, "gate", "app", true)
+        val states = listOf("Closed", "Opening", "Open", "Closing", "Last known: Open", "No mains", "Unknown",
+            "Pillar override", "Low battery", "Last known: Pillar override", "Last known: Low battery")
+        for (scale in listOf(1f, 2f)) {
+            RuntimeEnvironment.setFontScale(scale)
+            val bitmap = android.graphics.Bitmap.createBitmap(4 * 168, 348, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            var top = 12
+            for (size in listOf(48, 96, 150)) {
+                val compact = size < 150
+                val iconOnly = size == 48
+                val host = android.widget.FrameLayout(context)
+                states.forEachIndexed { index, state ->
+                    PressWidgetProvider.deviceState(context, "gate", "app", state)
+                    val message = if (state == "Opening") "Pressed • ready for 30 seconds" else "Connected"
+                    val view = PressWidgetProvider.views(context, 123, BleDeviceProfiles.GATE, message,
+                        false, compact, connected = true, iconOnly = iconOnly).apply(context, host)
+                    val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+                    view.measure(spec, spec)
+                    view.layout(0, 0, size, size)
+                    assertTrue(view.contentDescription.toString().contains(state))
+                    assertTrue(view.contentDescription.toString().contains(message))
+                    if (iconOnly) {
+                        assertEquals(View.VISIBLE, view.findViewById<View>(R.id.widget_badge).visibility)
+                    } else {
+                        val status = view.findViewById<TextView>(R.id.widget_device_state)
+                        assertEquals(View.VISIBLE, status.visibility)
+                        assertEquals(if (compact) WidgetStatusText.compactState(state) else state, status.text.toString())
+                        assertTrue("$state at $size dp and $scale", status.bottom <= size - view.paddingBottom)
+                        assertTrue("$state at $size dp and $scale", status.layout.height <= status.height)
+                        assertEquals("$state at $size dp and $scale", status.text.length, status.layout.getLineEnd(0))
+                        assertEquals(0, status.layout.getEllipsisCount(0))
+                        if (state == "Opening") {
+                            if (compact) assertEquals("Done", view.findViewById<TextView>(R.id.widget_name).text)
+                            else {
+                                val receipt = view.findViewById<TextView>(R.id.widget_status)
+                                assertEquals("Pressed ✓", receipt.text)
+                                assertTrue(receipt.layout.height <= receipt.height)
+                            }
+                        }
+                    }
+                    if (index < 4) {
+                        canvas.save()
+                        canvas.translate(index * 168f + (168 - size) / 2f, top.toFloat())
+                        view.draw(canvas)
+                        canvas.restore()
+                    }
+                }
+                top += size + 14
+            }
+            val file = java.io.File(System.getProperty("blekey.layoutReportsDir"), "widget-gate-$scale.png")
+            file.parentFile?.mkdirs()
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+        }
+        PressWidgetProvider.connection(context, "gate", "app", false)
+        val idle = PressWidgetProvider.views(context, 123, BleDeviceProfiles.GATE, "Tap to press", false, false)
+            .apply(context, android.widget.FrameLayout(context))
+        assertEquals("Tap to press", idle.findViewById<TextView>(R.id.widget_status).text)
+        assertEquals(View.GONE, idle.findViewById<View>(R.id.widget_device_state).visibility)
+    }
     @Test fun normalWidgetsUseBlackWhenDisconnectedAndBlueWhenConnected() {
         val context = RuntimeEnvironment.getApplication()
         listOf(false, true).forEach { connected ->

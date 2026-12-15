@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WidgetStatusTextTest {
+    @Test fun aSnapshotNeverGetsALiveBadge() {
+        val positions = listOf("Closed", "Open", "Opening", "Closing")
+        assertEquals(4, positions.map(WidgetStatusText::stateBadge).filterNotNull().distinct().size)
+        for (state in GateStream.states) {
+            assertEquals(R.drawable.ic_widget_unknown, WidgetStatusText.stateBadge("Last known: $state"))
+            assertTrue(WidgetStatusText.compactState("Last known: $state").startsWith("Last: "))
+        }
+        assertNull(WidgetStatusText.stateBadge(null))
+    }
     @Test fun aConnectionOrUncertainReceiptMustNeverLookLikeAConfirmedPress() {
         assertEquals(WidgetStatusText.Tone.CONNECTING, WidgetStatusText.tone("Connecting…"))
         assertEquals(WidgetStatusText.Tone.SENDING, WidgetStatusText.tone("Sending…"))

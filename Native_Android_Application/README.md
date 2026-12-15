@@ -7,7 +7,7 @@ At MTU 36 or above the app uses full commands. At MTU 23–35 it uses the
 [compact format](../PROTOCOL.md#compact-commands) for press-only access,
 including with an owner key. Both paths show authenticated gate state immediately
 with Gate 3.5. The app subscribes once, including for widget connections.
-If live status setup fails, the button still works and the card shows the
+If live status setup fails, the button still works and the card and widget show the
 last known state from the most recent verified reply. A verified push restores
 live display. Reconnecting also retries subscription.
 Older gates use a read on connection and periodic reads at full MTU.
@@ -178,6 +178,18 @@ Once the command is sent,
 it cannot be recalled: taps during **Send… / Sending…** are ignored and the app
 waits for its result. Cached widget or notification cancellation actions are bound
 to the original request, so they cannot cancel a newer press or start one.
+
+While the app or widget holds a connection, gate widgets show the reported
+position or controller fault. **Pressed** confirms a button press. The gate can
+still say **Closed** until the controller reports **Opening**. If live updates
+fail, **Last known** (compact **Last**) marks the latest verified snapshot.
+Disconnecting clears the reading. No extra polling or connection time is needed.
+
+When idle and disconnected, the 1×1 widget shows just your chosen icon.
+While connected, the badge shows a gap for open, a filled gate for closed, and outward or
+inward arrows for opening or closing. A question mark means the live position
+is unavailable. An exclamation mark flags a controller warning or command
+error. Resize the widget for the full text, or use TalkBack.
 
 Widget success, failure and cancellation results clear after three seconds.
 The normal background defaults to black when disconnected and stays blue while an app or widget
