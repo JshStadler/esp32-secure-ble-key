@@ -27,7 +27,7 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.5.0-live` and
+After boot, logs must show `gate-ble-v3.5.1-live` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
@@ -39,6 +39,7 @@ use the same LED decoder. Closing needs two qualifying intervals (165–330
 pulses/minute), opening needs three (70–145), and a steady position uses
 the 2.1-second pulse timeout. Fault patterns take precedence. There is no
 fixed post-press delay and no inferred position from relay activation.
+For 3.5.1 update both the YAML and `components/gate_ble_signal/gate_ble_signal.h`.
 When upgrading from 3.4, copy the new `gate_state_v3.h` beside the YAML.
 Test with a phone and watch connected. Check that both show the same
 state when a separate remote operates the gate. Check the final steady state

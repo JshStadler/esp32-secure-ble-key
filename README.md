@@ -7,8 +7,8 @@ without a cloud account. The car project does not control ignition.
 
 ## Live gate status in 3.5
 
-Install the [gate firmware](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/gate-v3.5.0)
-first, then [Android 3.5](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.0)
+Install the [gate firmware](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/gate-v3.5.1)
+first, then [Android 3.5](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.1)
 and BLE Gate Key 3.5. Use the ZIP for a complete ESPHome project.
 Keep your private settings and follow the [gate installation guide](ESPHome_Gate_Firmware/README.md).
 Car firmware 3.4.x and BLE Car Key 3.3.x
@@ -18,7 +18,8 @@ before replacing any apps. Keep a physical remote available during setup.
 - The gate sends its decoded position or fault in the authenticated reply,
   including on a watch or an Android connection with MTU 23.
 - The app subscribes once and receives changes when the gate confirms them.
-  No 1.5-second polling timer runs on a live connection.
+  In 3.5.1, the gate pushes a fresh snapshot on subscription. A single fallback
+  read covers a missed first update. Waiting for it does not block a press.
 - **Press accepted** confirms the controller invoked the relay. The position
   can still read **Closed** until the LED pattern confirms **Opening**.
   Check the gate directly if movement or a clear path matters.

@@ -1,8 +1,9 @@
-# BLE Gate Key 3.5.0
+# BLE Gate Key 3.5.1
 
 The bottom label shows the authenticated position or fault. A press receipt
 confirms acceptance. Wait for the LED decoder to report motion or a final
 position. The watch subscribes once per connection and uses no polling timer.
+A missed initial push triggers one fallback read after half a second.
 If status is missing after a firmware upgrade, reconnect and reset the cached
 BLE pairing if necessary. Keep a copy of the named watch key.
 

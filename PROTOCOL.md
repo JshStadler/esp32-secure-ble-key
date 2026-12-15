@@ -189,8 +189,13 @@ States 0–7 are Unknown, Closed, Open, Opening, Closing, Pillar override,
 No mains and Low battery. Bit 7 is reserved. This snapshot is authenticated
 but visible on an unencrypted link. It does not assert that a press moved the gate.
 
-After the first exchange, enable notifications on `9e` once and read it once
-to cover subscription races. A queued press takes priority. The stream seed is
+After the first exchange, enable notifications on `9e` once. A queued press
+takes priority. In 3.5.1 the gate sends the subscribing connection a fresh
+authenticated frame on CCCD enable. This covers changes since the first
+receipt. Accept a valid frame even before the descriptor callback. If neither
+a valid frame nor a newer signed receipt has arrived after 500 ms, read `9e`
+once when idle. This also covers a 3.5.0 gate. The timer never holds the
+command queue. The stream seed is
 the next 16-byte challenge from the first verified setup or recovery reply.
 Keep it stable through presses so updates racing a receipt remain verifiable.
 Clear it on disconnect. The 20-byte frames use the connection's credential
