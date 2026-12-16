@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <string.h>
 #include "device_health.h"
+#include "sleep_trial.h"
 
 int main(void) {
     char out[512];
@@ -29,5 +30,22 @@ int main(void) {
     h.rssi_valid = true; h.rssi = 127;
     device_health_format(out, sizeof(out), &h);
     assert(strstr(out, ",rssi=") == NULL);
+    char trial[33];
+    sleep_trial_label(trial, "6.0.1", false, 0, 1000000);
+    assert(strcmp(trial, "6.0.1 test LS n/a") == 0);
+    sleep_trial_label(trial, "6.0.1", true, 0, 0);
+    assert(strstr(trial, "n/a"));
+    sleep_trial_label(trial, "6.0.1", true, 0, 1000000);
+    assert(strcmp(trial, "6.0.1 test LS 0.0%") == 0);
+    sleep_trial_label(trial, "6.0.1", true, 6540000000ULL, 10000000000ULL);
+    assert(strcmp(trial, "6.0.1 test LS 65.4%") == 0);
+    sleep_trial_label(trial, "0123456789abcdef-long", true, UINT64_MAX, UINT64_MAX);
+    assert(strcmp(trial, "0123456789abcdef test LS 100.0%") == 0);
+    h.idf = trial;
+    h.rssi = -127;
+    h.tx_adv = h.tx_conn = -24;
+    n = device_health_format(out, sizeof(out), &h);
+    assert(n > 0 && n < (int)sizeof(out));
+    assert(strstr(out, ",idf=0123456789abcdef test LS 100.0%,up="));
     return 0;
 }

@@ -15,7 +15,7 @@
  *   - Wi-Fi is never initialized; only the BLE radio is active at runtime
  *   - DFS: CPU scales 80 MHz <-> 10 MHz automatically via PM framework
  *   - Automatic light sleep requested; actual savings depend on radio locks
- *   - BLE modem sleep remains disabled for connection reliability
+ *   - Experimental BLE modem sleep with main crystal retained
  *   - USB-CDC console disabled in production (CONFIG_ESP_CONSOLE_NONE)
  *   - Button GPIO held in high-impedance (INPUT) at idle
  *   - Advertising: 50-100ms fast window, 200-400ms afterwards
@@ -53,6 +53,7 @@
 #include "esp_attr.h"
 #include "ota_health.h"
 #include "device_health.h"
+#include "sleep_trial.h"
 #include "radio_config.h"
 #include "radio_power.h"
 #include "esp_partition.h"
@@ -332,6 +333,7 @@ static void restart_with_reason(enum reboot_cause cause) {
 
 /* Non-blocking button press: one-shot timer releases the GPIO */
 static esp_timer_handle_t button_timer = NULL;
+static esp_pm_lock_handle_t button_awake;
 static bool button_busy = false;
 
 /* ============================================================
@@ -380,6 +382,7 @@ static void gpio_init_button(void) {
 static void button_timer_callback(void *arg) {
     /* Return to high-impedance idle (zero quiescent current) */
     gpio_set_direction(BUTTON_GPIO, GPIO_MODE_INPUT);
+    esp_pm_lock_release(button_awake);
 
 #ifdef DEBUG_LED_ENABLED
     gpio_set_level(DEBUG_LED_GPIO, 0);
@@ -397,6 +400,8 @@ static void receipt_button_complete(struct ble_npl_event *event) {
 
 static bool press_remote_button(void) {
     if (button_busy) return false;  /* press already in progress */
+    // Keep the existing one-shot pulse independent of sleep entry/exit latency.
+    if (esp_pm_lock_acquire(button_awake) != ESP_OK) return false;
     button_busy = true;
 
     /* Drive to active state */
@@ -412,6 +417,7 @@ static bool press_remote_button(void) {
     if (err != ESP_OK) {
         /* Timer failed — release GPIO immediately to avoid stuck press */
         gpio_set_direction(BUTTON_GPIO, GPIO_MODE_INPUT);
+        esp_pm_lock_release(button_awake);
 #ifdef DEBUG_LED_ENABLED
         gpio_set_level(DEBUG_LED_GPIO, 0);
 #endif
@@ -513,7 +519,34 @@ static bool save_psk(const char *new_psk) {
  * Power management: DFS + auto light sleep
  * ============================================================ */
 
+#if !CONFIG_BT_CTRL_MODEM_SLEEP || CONFIG_BT_CTRL_SLEEP_MODE_EFF != 1 || \
+    CONFIG_BT_CTRL_SLEEP_CLOCK_EFF != 1 || !CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP || \
+    !CONFIG_PM_LIGHT_SLEEP_CALLBACKS || !CONFIG_FREERTOS_USE_TICKLESS_IDLE
+#error "Sleep trial requires a fresh sdkconfig generated from sdkconfig.defaults"
+#endif
+
+static bool sleep_meter_enabled;
+static volatile uint64_t sleep_us;
+static portMUX_TYPE sleep_read_lock = portMUX_INITIALIZER_UNLOCKED;
+
+// IDF invokes this inside the PM critical section on the single-core C3.
+// Count elapsed time around light sleep, including transition overhead.
+static esp_err_t IRAM_ATTR sleep_exit(int64_t elapsed_us, void *arg) {
+    (void)arg;
+    if (elapsed_us > 0) sleep_us += (uint64_t)elapsed_us;
+    return ESP_OK;
+}
+
+static uint64_t sleep_snapshot(void) {
+    // Exclude the idle callback during the two 32-bit loads.
+    portENTER_CRITICAL(&sleep_read_lock);
+    uint64_t snapshot = sleep_us;
+    portEXIT_CRITICAL(&sleep_read_lock);
+    return snapshot;
+}
+
 static void configure_power_management(void) {
+    ESP_ERROR_CHECK(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "button", &button_awake));
     esp_pm_config_t pm_config = {
         .max_freq_mhz = PM_MAX_FREQ_MHZ,
         .min_freq_mhz = PM_MIN_FREQ_MHZ,
@@ -522,6 +555,8 @@ static void configure_power_management(void) {
 
     esp_err_t err = esp_pm_configure(&pm_config);
     if (err == ESP_OK) {
+        esp_pm_sleep_cbs_register_config_t cb = { .exit_cb = sleep_exit };
+        sleep_meter_enabled = esp_pm_light_sleep_register_cbs(&cb) == ESP_OK;
         LOG_I(TAG, "PM configured: DFS %d-%d MHz, light sleep enabled",
               PM_MIN_FREQ_MHZ, PM_MAX_FREQ_MHZ);
     } else {
@@ -1122,8 +1157,11 @@ static int chr_access_identity(uint16_t conn_handle, uint16_t attr_handle,
     } else if (state_result == ESP_ERR_NOT_FOUND || running->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) ota = "initial";
     int8_t rssi = 127;
     bool rssi_valid = ble_gap_conn_rssi(conn_handle, &rssi) == 0 && rssi != 127;
+    char trial_idf[33];
+    uint64_t elapsed = sleep_snapshot();
+    sleep_trial_label(trial_idf, app->idf_ver, sleep_meter_enabled, elapsed, esp_timer_get_time());
     device_health_t health = {
-        .version = app->version, .build = build, .idf = app->idf_ver,
+        .version = app->version, .build = build, .idf = trial_idf,
         .reset = health_reset_reason(), .ota = ota,
         .uptime_s = (uint64_t)(now_ms() / 1000),
         .free_heap = esp_get_free_heap_size(), .min_heap = esp_get_minimum_free_heap_size(),

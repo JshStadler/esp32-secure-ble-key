@@ -2,6 +2,36 @@
 
 For version 3 installation and provisioning, see the [upgrade guide](../UPGRADE_V3.md) and [USB instructions](OTA_BOOTSTRAP.md). These notes describe the earlier migration.
 
+## Local 3.5.5 modem sleep experiment
+
+This car-only build tests controller mode 1 with the main crystal kept on
+during automatic light sleep. The stable 3.5.4 release keeps controller
+sleep disabled. Use a clean PlatformIO build directory with a fresh
+`sdkconfig.esp32c3` generated from this branch's defaults. A stale controller
+configuration will fail the compile-time check.
+
+The button holds a no-light-sleep lock for its pulse. The radio settings,
+authentication, OTA checks and advertising schedule are unchanged.
+Car Health shows `test LS` on the ESP-IDF line using the existing owner read.
+The percentage estimates cumulative time spent in automatic light sleep
+since boot. It includes entry and exit overhead and may include brief rejected
+attempts. It cannot measure radio sleep directly or determine battery draw.
+`n/a` means no usable measurement. The counter lives in RAM and adds no timer.
+
+1. Keep the stable signed 3.5.4 OTA file and a physical key handy. Record a
+   baseline with the car parked and antenna fixed. Compare the gate's changes
+   in idle hits and misses over equal periods of at least 15 minutes.
+2. In the car's settings, select **Firmware updates → Update ESP firmware (.bin)**.
+   Keep the phone close and power stable. Check for version 3.5.5 and a
+   validated OTA after the first couple of minutes.
+3. Disconnect both clients and leave the car idle for 15 minutes. Reconnect,
+   check LS, uptime, advertising recoveries and stale links. Test the first
+   connection after idle with the phone and watch individually, then together.
+   Check actual current with the same supply and radio settings on both builds.
+4. If reliability worsens, install the stable signed file through the same
+   picker. The automatic OTA check tests local BLE health and can pass even if
+   remote connections are unreliable. If BLE is unreachable, use USB recovery.
+
 ## What changed (Arduino → ESP-IDF)
 
 ### Power: the whole point
