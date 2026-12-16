@@ -19,7 +19,7 @@
  *   - USB-CDC console disabled in production (CONFIG_ESP_CONSOLE_NONE)
  *   - Button GPIO held in high-impedance (INPUT) at idle
  *   - Advertising: 50-100ms fast window, 200-400ms afterwards
- *   - BLE watchdog recovery; daily restart deferred during active operations
+ *   - BLE watchdog and fault recovery without scheduled reboots
  *
  * BLE GATT Service:
  *   - Challenge characteristic (read/notify): 16-byte random nonce
@@ -151,13 +151,6 @@ static radio_power_state_t radio_power_state = RADIO_POWER_STATE_INITIAL;
 #define UNAUTH_TIMEOUT_SEC 20
 #define AUTH_TIMEOUT_SEC   1800
 #define MAX_AUTH_FAILURES 5
-
-/* Scheduled three-hour restart removed; targeted recovery and daily fallback remain. */
-
-/* Hard restart: force restart after this many seconds regardless
- * of connection state. Guards against slow memory leaks or NimBLE
- * state drift. 24 hours = 86400s. */
-#define HARD_RESTART_SEC 86400
 
 /* ---- Crypto ---- */
 #define HMAC_LEN  32
@@ -1830,11 +1823,6 @@ static void maintain_ble_state(void) {
             recoveries_before == adv_recoveries && ghosts_before == ghost_reaps &&
             (nimble_count >= MAX_CONNECTIONS || ble_gap_adv_active()));
 
-        /* ---- Hard restart (unconditional, guards against long-running drift) ---- */
-        if (now > (int64_t)HARD_RESTART_SEC * 1000 && !ota_session.active && !button_busy && !key_history_active(&rk_history, now)) {
-            LOG_E(TAG, "Hard restart after %d hours", HARD_RESTART_SEC / 3600);
-            restart_with_reason(REBOOT_DAILY);
-        }
 
 }
 

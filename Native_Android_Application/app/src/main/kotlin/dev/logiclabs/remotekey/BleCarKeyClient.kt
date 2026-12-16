@@ -85,6 +85,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     private var attemptingDirect = false
     private var directFailures = 0
     private var retryFailures = 0
+    private var receiptNotifications = false
+    private var skipNextSubscription = false
     private var securePskSupported = false
     private var healthSupported = false
     private var gateSignalSupported = false
@@ -159,7 +161,34 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         stopped = false
         scan()
     }
-    private fun scan() {
+    // This only expedites transport setup. The original owner still has to
+    // claim the unexpired tap and mark it dispatched before writing PRESS.
+    fun prioritizePress() {
+        if (stopped || ready || recovery.pending || proofResult != null) return
+        val tap = SharedPressQueue[profile.id] ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (tap.dispatched || now >= tap.deadline) return
+        if (stage == "backoff") {
+            diagnostic("Tap interrupted retry delay")
+            start(psk, reconnectAddress, preferDirect)
+        }
+        if (!attemptingDirect || stage != "connect") return
+        val delay = tap.scanDelay(SystemClock.elapsedRealtime(), startedAt) ?: return
+        later(delay) {
+            if (stage == "connect" && SharedPressQueue[profile.id] === tap) tryPressScan()
+        }
+    }
+    private fun tryPressScan(): Boolean {
+        if (!attemptingDirect || recovery.pending || proofResult != null || stopped) return false
+        val now = SystemClock.elapsedRealtime()
+        val budget = SharedPressQueue[profile.id]?.claimScan(now) ?: return false
+        diagnostic("Direct link unavailable after ${now - startedAt}ms, scanning cached address for ${budget}ms")
+        teardown()
+        startedAt = now
+        scan(budget) // Keep the exact target address, including user-defined profiles.
+        return true
+    }
+    private fun scan(timeoutMs: Long = 10_000) {
         if (!requireBluetooth()) return
         attemptingDirect = false
         stage = "scan"
@@ -181,7 +210,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(profile.serviceUuid)).build())
         try { scan.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback) }
         catch (_: Exception) { return fail("Android could not start scanning") }
-        later(10_000) { if (scanCallback === callback) fail("Device not found") }
+        later(timeoutMs) { if (scanCallback === callback) fail("Device not found") }
     }
     private fun acceptScan(result: ScanResult) {
         if (gatt != null) return
@@ -189,7 +218,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         val matches = if (target != null) result.device.address.equals(target, true) else
             result.device.name == profile.advertisedName || result.scanRecord?.serviceUuids?.any { it.uuid == profile.serviceUuid } == true
         if (!matches) return
-        diagnostic("Scan matched ${result.device.address}, RSSI ${result.rssi} dBm")
+        diagnostic("Scan matched ${result.device.address}, RSSI ${result.rssi} dBm scanMs=${SystemClock.elapsedRealtime() - startedAt}")
         stopScan()
         connect(result.device)
     }
@@ -289,8 +318,20 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         stage = "subscribe"
         diagnostic("services ms=" + (SystemClock.elapsedRealtime() - startedAt))
         if (!compact && profile.responseMode == BleResponseMode.NOTIFICATIONS) {
-            enableNotifications(g, status!!)
-            if (gatt !== g) return
+            if (skipNextSubscription) {
+                skipNextSubscription = false
+                diagnostic("Reading signed receipts after subscription timeout")
+            } else {
+                stage = "subscribe receipts"
+                enableNotifications(g, status!!, onFailure = {
+                    stage = "identity"
+                    diagnostic("Reading signed receipts after $it")
+                }, fatalTimeout = true) {
+                    receiptNotifications = true
+                    stage = "identity"
+                }
+                if (gatt !== g) return
+            }
         }
         val identity = service.getCharacteristic(profile.identityUuid) ?: return fail(UPDATE_REQUIRED)
         read(identity) { bytes ->
@@ -320,7 +361,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         }
     }
     private fun enableNotifications(g: BluetoothGatt, c: BluetoothGattCharacteristic,
-                                    onFailure: ((String) -> Unit)? = null, done: () -> Unit = {}) {
+                                    onFailure: ((String) -> Unit)? = null, fatalTimeout: Boolean = false,
+                                    done: () -> Unit = {}) {
         if (stopped || gatt !== g) return
         queue.enqueue("notify:${c.uuid}", {
             val descriptor = c.getDescriptor(CCCD_UUID)
@@ -332,7 +374,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
                 @Suppress("DEPRECATION")
                 g.writeDescriptor(descriptor)
             }
-        }, onFailure, done)
+        }, onFailure, fatalTimeout, done)
     }
     private fun subscribeMaintenance() {
         if (maintenanceSubscribed) return
@@ -536,7 +578,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             request.writeCompleted()
             finishExchange(request)
             // Compact links and Gate read the retained result immediately.
-            val delay = if (compact || profile.responseMode == BleResponseMode.READ_AFTER_WRITE) 0L else 900L
+            val delay = if (receiptNotifications) 900L else 0L
             later(delay) {
                 if (exchange === request) status?.let { read(it) { bytes ->
                     if (exchange === request) receiveStatus(bytes)
@@ -792,6 +834,11 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
             proofResult = null; stop(); proof(false); return
         }
         diagnostic("BLE failure at stage=$stage: $message (direct=$attemptingDirect, ready=$ready)")
+        if (stage == "connect" && availability == BluetoothAvailability.AVAILABLE && tryPressScan()) return
+        // An unresolved descriptor write may still own ATT. Restart on a
+        // fresh GATT before reading identity, never overlap the two operations.
+        val retryWithReads = stage == "subscribe receipts"
+        if (retryWithReads) skipNextSubscription = true
         if (stage == "mtu") delayMtu = true
         val wasPress = recovery.pending
         val checkResult = wasPress && reason != UPDATE_REQUIRED && availability == BluetoothAvailability.AVAILABLE &&
@@ -820,7 +867,8 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
                 diagnostic("Cached attempts exhausted; switching to scan")
             }
             retryFailures = (retryFailures + 1).coerceAtMost(4)
-            val delay = if (checkResult) 400L else (1_000L shl retryFailures) + (Math.random() * 500).toLong()
+            stage = "backoff"
+            val delay = if (checkResult || retryWithReads) 400L else (1_000L shl retryFailures) + (Math.random() * 500).toLong()
             diagnostic("Retry $retryFailures scheduled in ${delay}ms; mode=${if (preferDirect) "cached address" else "scan"}")
             // A just-authenticated peer is a better first recovery target than
             // starting a fresh service scan in a multi-device household.
@@ -834,6 +882,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         accessCallback = null
         registry = null
         maintenanceSubscribed = false
+        receiptNotifications = false
         val cancelledHealth = healthCallback
         healthCallback = null
         healthGeneration++

@@ -1,4 +1,8 @@
-# BLE Car Key 3.3.1
+# BLE Car Key 3.5.4
+
+Unattended retries wait 1.5, 1.5, 3, 6, 12 and then 20 seconds. A tap
+interrupts the wait. The two-minute inactivity window still applies.
+An uncertain press only triggers a receipt query.
 
 Use the [3.4 controller firmware](../UPGRADE_V3.md). Both watch apps
 can be installed together. Give each app its own press-only key.

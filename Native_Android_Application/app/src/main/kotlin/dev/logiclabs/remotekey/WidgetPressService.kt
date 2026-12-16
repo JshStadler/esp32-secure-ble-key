@@ -36,6 +36,7 @@ class WidgetPressService : Service() {
     internal interface Connection {
         val isRunning: Boolean
         fun start(key: String, address: String?, preferCached: Boolean)
+        fun prioritizePress() {}
         fun press()
         fun stop()
     }
@@ -55,6 +56,7 @@ class WidgetPressService : Service() {
         object : Connection {
             override val isRunning get() = ble.isRunning
             override fun start(key: String, address: String?, preferCached: Boolean) = ble.start(key, address, preferCached)
+            override fun prioritizePress() = ble.prioritizePress()
             override fun press() = ble.press()
             override fun stop() = ble.stop()
         }
@@ -185,6 +187,7 @@ class WidgetPressService : Service() {
             publish(if (ready) "Sending…" else "Connecting…")
             scheduleCheck()
             if (client == null) connect() else dispatchIfReady()
+            if (!ready && window.busy && !window.dispatched) client?.prioritizePress()
         }
         fun prepare(config: RadioPreparationConfig, token: String, duration: BackgroundConnectionDuration, started: Long) {
             automatic = RadioPreparationWindow(config, started, duration.milliseconds)

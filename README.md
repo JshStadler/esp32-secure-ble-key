@@ -5,11 +5,25 @@ Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
 controls a Centurion gate and reports its controller state. Both work locally
 without a cloud account. The car project does not control ignition.
 
+## Reliability in 3.5.4
+
+- Android dashboard and widget taps wake a waiting retry. If a direct link
+  stalls for 2.5 seconds, one short scan targets the same Bluetooth address.
+  The original tap deadline still applies. A lost receipt only permits a query.
+- Car notification setup can fall back to reading the signed result. Logs
+  include scan, connection and receipt timing.
+- Both Garmin apps space out unattended retries up to 20 seconds. A tap
+  wakes the wait immediately. Receipt recovery keeps its short retries.
+- [Car firmware 3.5.4](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/firmware-v3.5.4)
+  removes scheduled restarts. Radio settings and watchdogs are unchanged.
+- The gate logs separate idle and connected scan statistics in RAM.
+  Update the YAML and car presence header together.
+
 ## Live gate status in 3.5
 
-Install the [gate firmware](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/gate-v3.5.2)
-first, then [Android 3.5.3](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.3)
-and BLE Gate Key 3.5. Use the ZIP for a complete ESPHome project.
+Install the [gate firmware](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/gate-v3.5.4)
+first, then [Android 3.5.4](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/android-v3.5.4)
+and BLE Gate Key 3.5.4. Use the ZIP for a complete ESPHome project.
 Keep your private settings and follow the [gate installation guide](ESPHome_Gate_Firmware/README.md).
 Car firmware 3.4.x and BLE Car Key 3.3.x
 can stay installed. For a move from v2, read the [upgrade guide](UPGRADE_V3.md)
@@ -131,8 +145,7 @@ Achieved through ESP-IDF features unavailable in the Arduino framework:
 - Application USB Serial/JTAG controller and both console routes disabled in
   production; ROM USB recovery remains available
 - Button GPIO held in high-impedance idle (zero quiescent current)
-- No three-hour scheduled restart; watchdog and BLE health recovery remain active
-- Daily fallback restart deferred during firmware transfer, button pulse, or pending press confirmation
+- Watchdog and BLE health recovery remain active without scheduled restarts
 
 ## Device health and updates
 
@@ -349,7 +362,6 @@ Key constants in `main/main.c`:
 | `MAX_CONNECTIONS` | `3` | Simultaneous BLE connections |
 | `UNAUTH_TIMEOUT_SEC` | `20` | Absolute deadline to authenticate |
 | `AUTH_TIMEOUT_SEC` | `1800` | Authenticated inactivity timeout |
-| `HARD_RESTART_SEC` | `86400` | Restart after 24 hours, deferred during OTA/button pulse |
 | `PM_MAX_FREQ_MHZ` | `80` | DFS max CPU frequency |
 | `PM_MIN_FREQ_MHZ` | `10` | DFS min CPU frequency |
 

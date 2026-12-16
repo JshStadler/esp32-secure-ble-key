@@ -1,4 +1,8 @@
-# BLE Gate Key 3.5.1
+# BLE Gate Key 3.5.4
+
+Unattended retries wait 1.5, 1.5, 3, 6, 12 and then 20 seconds. A tap
+interrupts the wait. The two-minute inactivity window still applies.
+An uncertain press only triggers a receipt query.
 
 The bottom label shows the authenticated position or fault. A press receipt
 confirms acceptance. Wait for the LED decoder to report motion or a final

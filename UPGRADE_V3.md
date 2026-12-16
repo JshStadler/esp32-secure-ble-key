@@ -30,7 +30,7 @@ are supplied.
 
 For a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
 the same firmware signing key, use the **existing** Android app's local
-firmware picker. Select `Car/BLE-Car-Key-v3.4.2-signed-ota.bin` only. Keep
+firmware picker. Select `Car/BLE-Car-Key-v3.5.4-signed-ota.bin` only. Keep
 power stable throughout the transfer and for at least two minutes after
 restart. The old app will lose authentication once the new image starts.
 No phone or watch connection is needed for validation. The firmware checks
@@ -66,7 +66,7 @@ esphome run centurion-d5-evo-ble-v3.yaml
 ```
 
 Choose the intended controller. Verify the diagnostic build string
-`gate-ble-v3.5.3-live` after restart. The gate must be compiled locally
+`gate-ble-v3.5.4-live` after restart. The gate must be compiled locally
 because its firmware embeds your deployment settings.
 
 ## 3. Phone

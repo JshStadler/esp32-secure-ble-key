@@ -62,6 +62,20 @@ class GattOperationQueueTest {
         assertEquals(listOf("read"), r.starts)
         assertEquals(1, r.failures.size)
     }
+    @Test fun receiptSubscriptionRejectionCanReadButTimeoutRequiresNewLink() {
+        for (timeout in listOf(false, true)) {
+            val r = Rig()
+            var readMode = false
+            r.queue.enqueue("receipt", { true }, onFailure = { readMode = true }, fatalTimeout = true)
+            r.add("identity")
+            if (timeout) r.timers.single().invoke() else r.queue.complete("receipt", false)
+            assertEquals(!timeout, readMode)
+            assertEquals(!timeout, r.starts.contains("identity"))
+            assertEquals(timeout, r.failures.isNotEmpty())
+            assertFalse(r.queue.complete("receipt", true))
+        }
+    }
+
     @Test fun optionalTimeoutReleasesPressAndLateCallbackCannotCompleteIt() {
         val r = Rig()
         val errors = mutableListOf<String>()

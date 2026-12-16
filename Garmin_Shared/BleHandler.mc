@@ -505,6 +505,16 @@ class BleHandler extends Ble.BleDelegate {
     function onConnectionTimeout() as Void {
         if (!_stopped && (_state == STATE_SCANNING || _state == STATE_CONNECTING)) { recover("Connection timed out", true); }
     }
+    // An explicit tap already stops the retry timer and scans immediately.
+    // Only unattended retries slow down, within the original inactivity window.
+    function retryDelay() {
+        if (_checking && _retries == 1) { return 400; }
+        if (_retries < 3 || _hasPendingPress) { return 1500; }
+        if (_checking || _retries == 3) { return 3000; }
+        if (_retries == 4) { return 6000; }
+        if (_retries == 5) { return 12000; }
+        return 20000;
+    }
     function onReconnectTimer() as Void { if (!_stopped && _state == STATE_IDLE) { startScan(); } }
     function recordInteraction() {
         _windowTimer.stop();
@@ -536,7 +546,9 @@ class BleHandler extends Ble.BleDelegate {
         if (wasReady) { vibrateDisconnected(); }
         show(_uncertainOutcome ? "Unable to confirm" : message);
         _retries++;
-        _phaseTimer.start(method(:onReconnectTimer), (_checking && _retries == 1) ? 400 : (_retries < 3 ? 1500 : 3000), false);
+        var delay = retryDelay();
+        System.println("BLE retry ms=" + delay);
+        _phaseTimer.start(method(:onReconnectTimer), delay, false);
     }
     private function vibrateConnected() { vibratePattern([new Toybox.Attention.VibeProfile(100, 80)]); }
     private function vibrateDisconnected() { vibratePattern([new Toybox.Attention.VibeProfile(100, 80), new Toybox.Attention.VibeProfile(0, 60), new Toybox.Attention.VibeProfile(100, 80)]); }

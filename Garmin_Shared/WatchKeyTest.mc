@@ -34,3 +34,21 @@ function watchSetupFits(logger) {
     Test.assert(dc.getTextWidthInPixels("Sync Connect IQ", tiny) < width * 0.78);
     return true;
 }
+
+(:test)
+function adaptiveRetryTest(logger) {
+    var handler = new BleHandler();
+    var expected = [1500, 1500, 3000, 6000, 12000, 20000, 20000];
+    for (var i = 0; i < expected.size(); i++) {
+        handler._retries = i+1;
+        Toybox.Test.assert(handler.retryDelay() == expected[i]);
+    }
+    handler._hasPendingPress = true;
+    Toybox.Test.assert(handler.retryDelay() == 1500);
+    handler._hasPendingPress = false;
+    handler._checking = true;
+    Toybox.Test.assert(handler.retryDelay() == 3000);
+    handler._retries = 1;
+    Toybox.Test.assert(handler.retryDelay() == 400);
+    return true;
+}

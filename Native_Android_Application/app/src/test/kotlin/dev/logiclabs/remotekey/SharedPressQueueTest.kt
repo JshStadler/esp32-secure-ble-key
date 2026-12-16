@@ -4,6 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SharedPressQueueTest {
+    @Test fun onlyOneAddressScanPerUnsentTapWithinDeadline() {
+        val device = "retry-test"
+        for (source in SharedPressQueue.Source.entries) {
+            assertTrue(SharedPressQueue.begin(device, "tap", source, 10_000) {
+                SharedPressQueue.finish(device, "tap")
+            })
+            val tap = SharedPressQueue[device]!!
+            assertEquals(2_500L, tap.scanDelay(0, 0))
+            assertEquals(0L, tap.scanDelay(4_000, 0))
+            assertNull(tap.scanDelay(8_000, 8_000))
+            assertEquals(3_000L, tap.claimScan(2_500))
+            assertNull(tap.claimScan(3_000))
+            SharedPressQueue.cancel(device, "tap")
+            assertNull(SharedPressQueue[device])
+            SharedPressQueue.begin(device, "next", source, 10_000) {}
+            val next = SharedPressQueue[device]!!
+            assertNotSame(tap, next)
+            assertNull(next.claimScan(10_000))
+            assertTrue(SharedPressQueue.markDispatched(device, "next"))
+            assertNull(next.claimScan(1_000))
+            assertNull(next.scanDelay(1_000, 0))
+            SharedPressQueue.finish(device, "next")
+        }
+    }
+
     @Test fun staleRepliesCannotTakeOverANewerRequest() {
         val device = "feedback-check"
         try {

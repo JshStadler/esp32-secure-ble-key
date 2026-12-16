@@ -2,7 +2,7 @@ substitutions:
   name: "centurion-d5-evo"
   friendly_name: "Centurion D5 Evo"
   comment: "Control Centurion D5 Evo gate motor remotely. Including Kocom bell ringing"
-  gate_ble_build: "gate-ble-v3.5.3-live"
+  gate_ble_build: "gate-ble-v3.5.4-live"
 
   # Set to the public Bluetooth address on the Android Car card.
   # Empty disables scanning. Never enter the owner PSK here.
@@ -46,7 +46,7 @@ esphome:
         - lambda: |-
             rk_load();
             id(gate_ble_identity).on_read([](uint16_t conn_id) {
-              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.3,build=${gate_ble_build}";
+              const std::string info="blekey|3|gate-main|gate|press,key3,access1,state,live1,signal1,fw=3.5.4,build=${gate_ble_build}";
               std::vector<uint8_t> data;
               for (size_t i=0; i<5; ++i) {
                 if (id(gate_ble_conn_ids)[i]!=conn_id) continue;
@@ -1110,6 +1110,17 @@ interval:
                      car_packets.total, car_packets.address, car_packets.service, car_packets.accepted);
           }
           car_packets = {};
+  - interval: 5min
+    then:
+      - lambda: |-
+          if (!car_monitor.can_scan() || id(gate_updating)) return;
+          for (auto mode : {CarPresence::IDLE, CarPresence::SHARED}) {
+            const auto &s = car_monitor.stats(mode);
+            if (!(s.hits || s.misses || s.interrupted)) continue;
+            ESP_LOGI("car_presence", "%s hits=%u misses=%u interrupted=%u mean_first_ms=%d mean_rssi=%d weakest=%d",
+                     mode == CarPresence::IDLE ? "idle" : "connected", s.hits, s.misses, s.interrupted,
+                     s.mean_ms(), s.mean_rssi(), s.weakest);
+          }
   - interval: 2s
     then:
       - lambda: |-

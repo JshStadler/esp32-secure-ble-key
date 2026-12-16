@@ -8,7 +8,7 @@ internal class GattOperationQueue(
 ) {
     private data class Request(
         val name: String, val start: () -> Boolean, val done: () -> Unit,
-        val onFailure: ((String) -> Unit)?,
+        val onFailure: ((String) -> Unit)?, val fatalTimeout: Boolean,
     )
     private val pending = ArrayDeque<Request>()
     private var active: Request? = null
@@ -19,8 +19,9 @@ internal class GattOperationQueue(
 
     // Only optional, one-shot operations may recover locally. Their names must
     // not be reused on this link, so late callbacks cannot finish a new request.
-    fun enqueue(name: String, start: () -> Boolean, onFailure: ((String) -> Unit)? = null, done: () -> Unit = {}) {
-        pending.addLast(Request(name, start, done, onFailure))
+    fun enqueue(name: String, start: () -> Boolean, onFailure: ((String) -> Unit)? = null,
+                fatalTimeout: Boolean = false, done: () -> Unit = {}) {
+        pending.addLast(Request(name, start, done, onFailure, fatalTimeout))
         drain()
     }
 
@@ -31,14 +32,14 @@ internal class GattOperationQueue(
         return true
     }
 
-    private fun finish(request: Request, error: String?) {
+    private fun finish(request: Request, error: String?, timeout: Boolean = false) {
         if (active !== request) return
         cancelTimeout?.invoke()
         cancelTimeout = null
         active = null
         when {
             error == null -> request.done()
-            request.onFailure != null -> request.onFailure.invoke(error)
+            request.onFailure != null && !(timeout && request.fatalTimeout) -> request.onFailure.invoke(error)
             else -> {
                 pending.clear()
                 failed(error)
@@ -62,7 +63,7 @@ internal class GattOperationQueue(
         // Arm before starting: fake transports (and some callback adapters) can
         // complete synchronously. The timeout belongs to this exact request.
         cancelTimeout = schedule(if (request.onFailure == null) 6_000 else 1_500) {
-            finish(request, "${request.name} callback timed out")
+            finish(request, "${request.name} callback timed out", timeout = true)
         }
         val accepted = runCatching { request.start() }.getOrDefault(false)
         if (!accepted) finish(request, "${request.name} was not accepted by Android")

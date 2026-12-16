@@ -9,6 +9,17 @@ class CarPresence {
  public:
   enum State { UNKNOWN, HOME, AWAY };
   enum ScanMode { IDLE, SHARED, PAUSED };
+  // One sample per requested scan, independent of duplicate advertisements.
+  struct Stats {
+    unsigned hits{}, misses{}, interrupted{}, samples{};
+    uint64_t first_ms{};
+    int64_t rssi_sum{};
+    int weakest{127};
+    int mean_ms() const { return hits ? int(first_ms / hits) : -1; }
+    int mean_rssi() const { return samples ? int(rssi_sum / samples) : 127; }
+  };
+  const Stats &stats(ScanMode mode) const { return stats_[mode == SHARED]; }
+
   static constexpr int64_t MISS_MS = 300000;
   static constexpr int64_t CONFIRM_MS = 90000;
   static constexpr int64_t PERIOD_MS = 12000;
@@ -53,7 +64,7 @@ class CarPresence {
   }
   void pause(int64_t now, int64_t delay_ms = 8000) {
     if (now + delay_ms > resume_at_) resume_at_ = now + delay_ms;
-    requested_ = -1;
+    interrupt();
   }
 
   // In 0.625 ms controller units. Spread 500 ms of listening over two
@@ -64,16 +75,22 @@ class CarPresence {
   bool due(int64_t now, ScanMode mode = IDLE) {
     if (!permitted(now, mode) || now < next_) return false;
     next_ = now + PERIOD_MS;
+    interrupt();  // No completion callback for the previous window.
+    shared_ = mode == SHARED;
     requested_ = now;
     expected_ms_ = seconds(mode) * 1000;
     return true;
   }
   void complete(int64_t now) {
     const auto started = requested_;
+    if (started < 0) return;
+    if (now-started < expected_ms_-100 || now-started > expected_ms_+2000) {
+      interrupt();
+      return;
+    }
     requested_ = -1;
-    if (started < 0 || now-started < expected_ms_-100 || now-started > expected_ms_+2000) return;
+    ++stats_[shared_].misses;
     last_scan_ = now;
-    if (last_ >= started) return;
     if (misses_ < MISS_MS/PERIOD_MS) ++misses_;
     // Without an initial confirmed sighting a bad address or poor range
     // cannot be distinguished from actual absence.
@@ -94,6 +111,19 @@ class CarPresence {
 
   void observe(int64_t now, const char *mac, int rssi) {
     if (!matches(mac)) return;
+    if (requested_ >= 0 && now >= requested_) {
+      if (now - requested_ <= expected_ms_ + 2000) {
+        auto &s = stats_[shared_];
+        ++s.hits;
+        s.first_ms += now - requested_;
+        if (rssi >= -127 && rssi <= 20) {
+          ++s.samples;
+          s.rssi_sum += rssi;
+          if (rssi < s.weakest) s.weakest = rssi;
+        }
+        requested_ = -1;  // Early stop is a successful scan.
+      } else interrupt();
+    }
     last_scan_ = now;
     if (first_ < 0 || now-first_ > CONFIRM_MS) first_ = now;
     else if (now-first_ >= 1000) {
@@ -119,6 +149,12 @@ class CarPresence {
   int signal(int64_t now) const { return last_ >= 0 && now-last_ < CONFIRM_MS ? signal_ : 127; }
 
  private:
+  void interrupt() {
+    if (requested_ >= 0) ++stats_[shared_].interrupted;
+    requested_ = -1;
+  }
+  Stats stats_[2]{};
+  bool shared_{false};
   bool enabled_{false}, valid_{false}, confirmed_{false};
   std::string target_;
   State state_{UNKNOWN};

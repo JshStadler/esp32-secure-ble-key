@@ -116,5 +116,23 @@ int main() {
     shared.complete(t+2000);
   }
   assert(shared.state() == CarPresence::AWAY);
+  const auto &connected = shared.stats(CarPresence::SHARED);
+  assert(connected.hits == 2 && connected.misses == 25 && connected.interrupted == 2);
+  assert(connected.mean_ms() == 100 && connected.mean_rssi() == -94);
+  assert(shared.stats(CarPresence::IDLE).hits == 0);
+  assert(shared.due(390000));
+  shared.observe(390200,car,-96);
+  shared.observe(390250,car,-100); // Duplicate does not skew the first sample.
+  shared.complete(391000);
+  assert(shared.due(402000));
+  shared.observe(402400,car,-88);
+  assert(shared.due(414000));
+  assert(shared.due(426000)); // Lost completion.
+  shared.complete(427000);
+  const auto &idle = shared.stats(CarPresence::IDLE);
+  assert(idle.hits == 2 && idle.misses == 1 && idle.interrupted == 1);
+  assert(idle.mean_ms() == 300 && idle.mean_rssi() == -92 && idle.weakest == -96);
+  shared.enable(false);
+  assert(idle.hits == 0 && connected.hits == 0 && idle.mean_ms() == -1);
   std::puts("Car presence filtering, early stops, connected scanning and timeouts passed");
 }

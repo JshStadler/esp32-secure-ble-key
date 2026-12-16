@@ -706,6 +706,7 @@ class MainActivity : ThemedActivity() {
             runtime.message = "Connecting (up to ${DurationInput.label(timeout / 1_000)})… Tap Cancel to stop."
             updateDeviceView(profile.id)
             ensureClient(profile)
+            clients[profile.id]?.prioritizePress()
         }
         mainHandler.postDelayed({
             if (presses[profile.id] === request && !request.dispatched)

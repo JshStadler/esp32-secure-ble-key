@@ -163,11 +163,9 @@ pio run -e esp32c3 -t upload
 
 ### Reliability
 
-6. **Hard restart after 24 hours**: Added `HARD_RESTART_SEC=86400`.
-   If the soft restart (every 3 hours when idle) never fires because
-   there's always an active connection, the device now force-restarts
-   after 24 hours regardless. Guards against slow memory leaks or
-   NimBLE state drift.
+6. **Scheduled restarts removed in 3.5.4**. The watchdog, NimBLE heartbeat,
+   stale connection cleanup, advertising recovery and OTA validation remain.
+   Earlier firmware can still report a scheduled reset in device health.
 
 7. **NVS error handling on PSK save**: `save_psk()` now checks return
    values from `nvs_open`, `nvs_set_str`, and `nvs_commit`. On failure,

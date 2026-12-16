@@ -9,6 +9,19 @@ internal object SharedPressQueue {
             internal set
         var checking = false
             internal set
+        private var scanUsed = false
+        // A tap may replace one stalled direct connection. Cancellation, a
+        // second tap and receipt recovery must all invalidate the old timer.
+        fun scanDelay(now: Long, connectingSince: Long): Long? {
+            if (dispatched || scanUsed) return null
+            val wait = (connectingSince + 2_500 - now).coerceAtLeast(0)
+            return wait.takeIf { deadline - now - it >= 1_000 }
+        }
+        fun claimScan(now: Long): Long? {
+            if (dispatched || scanUsed || deadline - now < 1_000) return null
+            scanUsed = true
+            return minOf(3_000L, deadline - now)
+        }
         fun secondsLeft(now: Long) = ((deadline - now).coerceAtLeast(0) + 999) / 1_000
         internal fun cancelIfPending() { if (!dispatched) cancel() }
     }

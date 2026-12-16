@@ -27,7 +27,7 @@ The production configuration preserves the installed controller identity
 spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
 replacement for the existing gate controller wiring.
 
-After boot, logs must show `gate-ble-v3.5.3-live` and
+After boot, logs must show `gate-ble-v3.5.4-live` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
 `BLE Firmware Build` text sensor. If either still says one client, clean the
 ESPHome build files before installing again.
@@ -65,7 +65,7 @@ Open the Centurion device in Home Assistant.
 | Car BLE signal | Smoothed RSSI in dBm. Becomes unknown after 90 seconds without a match, at the next 30-second refresh. |
 | Car last seen | Seconds since a matching packet, sampled every 30 seconds. Unknown until a sighting. |
 
-Gate 3.5.3 requires both the YAML and `car_presence_v3.h`. Passive scans start
+Gate 3.5.4 requires both the YAML and `car_presence_v3.h`. Passive scans start
 at most once every 12 seconds after a 15-second boot delay. Each scan stops
 on the first matching advertisement. With no BLE connections the gate listens
 for up to one second. With authenticated clients it requests 8.75 ms every
@@ -78,6 +78,14 @@ pauses during authentication, session shutdown, firmware updates and for
 two seconds after a remote command. Interrupted scans do not count as misses.
 Five minutes without a completed scan or sighting invalidates presence.
 No sighting is saved to flash.
+
+Every five minutes the ESPHome log reports cumulative `car_presence` statistics
+for each scan mode used since boot, a change of target or toggling monitoring.
+Each scan contributes one hit, one completed miss or one interruption.
+`mean_first_ms` measures from scan request to first match (−1 without hits).
+`mean_rssi` and `weakest` use only the first match of each scan, in dBm
+(127 if unavailable). Misses also include time away from home. Compare modes
+while the car is parked in the same place. These counters live in RAM.
 
 After boot, changing the address or toggling monitoring, Home remains
 unknown until two sightings confirm the car. If five minutes of scanning
