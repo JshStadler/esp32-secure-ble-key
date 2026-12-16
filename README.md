@@ -5,6 +5,19 @@ Low Energy. The standalone ESP32-C3 controls a car remote. The ESPHome build
 controls a Centurion gate and reports its controller state. Both work locally
 without a cloud account. The car project does not control ignition.
 
+## Car firmware 3.5.5
+
+[Download the signed car OTA](https://github.com/JshStadler/esp32-secure-ble-key/releases/tag/firmware-v3.5.5)
+or check for firmware updates in Remote Key. This car-only update enables
+BLE modem sleep between radio events and keeps the main crystal on for timing.
+The controller stays awake during button pulses. Existing keys, advertising
+intervals, transmit power settings and phone and watch apps continue to work.
+
+Build `5ac3a9d482e1` is the same image used for the field trial. If you already
+run this build, no reflash is needed. The `test LS` value in Car Health estimates
+the share of uptime spent in automatic light sleep. Measuring current at the
+supply is still necessary to quantify battery savings.
+
 ## Reliability in 3.5.4
 
 - Android dashboard and widget taps wake a waiting retry. If a direct link
@@ -88,7 +101,7 @@ See the [3.1.1 review and remaining hardware checks](REVIEW_3_1_1.md).
 
 The ESP32-C3 sits inside the car, powered from the 12V system via a buck converter. A GPIO pin is wired directly across the car remote's button — no MOSFET or relay needed since both share the same 3.3V supply. When you want to unlock the car, the native Android app (or the Garmin watch app) connects over BLE, completes an HMAC-SHA256 challenge-response handshake using a pre-shared key (PSK), and sends a command. The ESP32-C3 verifies the HMAC and drives the GPIO to simulate a button press on the remote.
 
-The C3 firmware uses ESP-IDF, FreeRTOS tickless idle, and dynamic frequency scaling. BLE modem sleep remains disabled for link reliability; actual battery draw depends on the board, converter, remote, and radio activity.
+The C3 firmware uses ESP-IDF, FreeRTOS tickless idle, and dynamic frequency scaling. BLE modem sleep is enabled in 3.5.5. Battery draw depends on the board, converter, remote and radio activity.
 
 ## 🧱 Project Structure
 
@@ -136,7 +149,7 @@ The C3 firmware is designed for long term always-on operation in a parked vehicl
 | CPU active freq    | 80 MHz                           |
 | Sleep mode         | Tickless idle + DFS configured      |
 | Wi-Fi              | Excluded at build time           |
-| BLE modem sleep    | Disabled for link reliability       |
+| BLE modem sleep    | Enabled with main crystal retained  |
 
 Achieved through ESP-IDF features unavailable in the Arduino framework:
 - `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE`
@@ -397,8 +410,8 @@ Useful hardware checks after updating the standalone firmware:
    connected/idle state, for each power setting. Range and current improvements
    require measurements on the installed antenna and power supply.
 
-BLE modem sleep remains disabled pending a controlled hardware reliability and
-current test. No change in this release claims to solve that limitation.
+For the 3.5.5 sleep diagnostics and comparison procedure, see the
+[car build notes](ESP32-C3_Firmware/BUILD_NOTES.md).
 
 ### 2.8.10 connected and advertising power
 

@@ -2,12 +2,12 @@
 
 For version 3 installation and provisioning, see the [upgrade guide](../UPGRADE_V3.md) and [USB instructions](OTA_BOOTSTRAP.md). These notes describe the earlier migration.
 
-## Local 3.5.5 modem sleep experiment
+## Car firmware 3.5.5 and sleep diagnostics
 
-This car-only build tests controller mode 1 with the main crystal kept on
-during automatic light sleep. The stable 3.5.4 release keeps controller
+This car-only release enables controller mode 1 with the main crystal kept on
+during automatic light sleep. The previous 3.5.4 release keeps controller
 sleep disabled. Use a clean PlatformIO build directory with a fresh
-`sdkconfig.esp32c3` generated from this branch's defaults. A stale controller
+`sdkconfig.esp32c3` generated from the current sdkconfig.defaults. A stale controller
 configuration will fail the compile-time check.
 
 The button holds a no-light-sleep lock for its pulse. The radio settings,
@@ -43,12 +43,12 @@ attempts. It cannot measure radio sleep directly or determine battery draw.
 | CPU active freq    | 80 MHz (fixed)          | 80 MHz (DFS auto-scales)         |
 | Sleep mode         | None (busy idle loop)   | Tickless idle + DFS configured   |
 | Wi-Fi stack        | Disabled at runtime     | Excluded at build time           |
-| BLE modem sleep    | Yes (NimBLE flag)       | Disabled for link reliability    |
+| BLE modem sleep    | Yes (NimBLE flag)       | Enabled in 3.5.5                 |
 
 `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE` allow DFS and tickless
-idle. BLE modem sleep is intentionally disabled in the current production
-configuration because it caused unreliable phone/watch behavior. Consequently,
-the old 2-5 mA estimate must not be treated as a current measured result.
+idle. An earlier modem sleep trial had unreliable phone and watch links.
+Version 3.5.5 retains the main crystal during light sleep. Measure average
+current on the installed hardware before estimating battery life.
 
 ### API mapping
 

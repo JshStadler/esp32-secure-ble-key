@@ -28,9 +28,15 @@ are supplied.
 
 ## 1. Car
 
-For a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
+If you run 3.5.x, check for updates in the car settings or choose
+**Firmware updates → Update ESP firmware (.bin)** and select the
+[signed 3.5.5 image](https://github.com/JshStadler/esp32-secure-ble-key/releases/download/firmware-v3.5.5/BLE-Car-Key-v3.5.5-signed-ota.bin).
+Keep power stable through the transfer and for two minutes after restart.
+Build `5ac3a9d482e1` already contains this update.
+
+For migration from 2.x on a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
 the same firmware signing key, use the **existing** Android app's local
-firmware picker. Select `Car/BLE-Car-Key-v3.5.4-signed-ota.bin` only. Keep
+firmware picker. Select `BLE-Car-Key-v3.5.5-signed-ota.bin` only. Keep
 power stable throughout the transfer and for at least two minutes after
 restart. The old app will lose authentication once the new image starts.
 No phone or watch connection is needed for validation. The firmware checks
