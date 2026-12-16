@@ -12,6 +12,8 @@ Desktop.ini
 *~
 
 # Build outputs
+# Generated files and local settings left in older checkouts
+/Android_Flutter_Application/
 /psk2_vectors.h
 /*_under_test.inc
 **/build/

@@ -1,16 +1,19 @@
 # Car BLE OTA bootstrap
 
-## Install the 3.4 bootstrap over USB
+## Install over USB
 
-See [the upgrade guide](../UPGRADE_V3.md) before changing the phone or watch.
-Use a 4 MiB ESP32-C3 with the project's partition layout. Keep the original
-firmware signing key private for later OTA builds. This project uses signed
-updates and retains USB recovery.
+For a provisioned controller that accepts signed OTA updates, use
+[Remote Key](../UPGRADE_V3.md#1-car) instead. The GitHub OTA download
+contains only the signed application and a checksum file.
+
+For a new board or USB recovery, use a 4 MiB ESP32-C3 with the project
+partition layout. Follow the [build instructions](BUILD_NOTES.md) and
+open `ESP32-C3_Firmware/.pio/build/esp32c3/`. Use the four binaries from
+that same signed build. Keep the signing key private for later OTA builds.
 
 ### Existing board
 
-From the extracted release's `Car` directory, put the ESP in download mode.
-Replace `COMx` with its serial port. Use esptool 4.x and these four separate
+Put the ESP in download mode. Replace `COMx` with its serial port. Use esptool 4.x and these four separate
 segments to leave the existing NVS partition intact.
 
 ```powershell
@@ -19,7 +22,7 @@ esptool.py --chip esp32c3 --port COMx --baud 460800 write_flash `
   0x00000 bootloader.bin `
   0x08000 partitions.bin `
   0x0f000 ota_data_initial.bin `
-  0x20000 BLE-Car-Key-v3.4.0-signed-ota.bin
+  0x20000 firmware.bin
 ```
 
 Do not erase all flash or use a merged image. Both can destroy the stored
@@ -29,8 +32,7 @@ key. A source build can also be installed from `ESP32-C3_Firmware` with
 ### Blank board only
 
 The signed application has no working fallback key. Generate a fresh random
-32-character hexadecimal PSK in a password manager. From the release or
-repository root, with Python 3.10+ on Windows, run the helper interactively.
+32-character hexadecimal PSK in a password manager. From the repository root, with Python 3.10+ on Windows, run the helper interactively.
 
 ```powershell
 py -m pip install esp-idf-nvs-partition-gen==0.4.0
@@ -64,34 +66,17 @@ The device requires at least 4 MiB of flash. Offsets and sizes come from
 
 ## Later BLE updates
 
-Build normally, then select `.pio/build/esp32c3/firmware.bin` from the device's
-**Settings > Update ESP firmware (.bin)** action in BLE Key. The app authenticates the
-manifest, transfers sequential chunks, and the ESP verifies SHA-256 plus the
-embedded RSA signature before changing boot slots. A failed or interrupted
-transfer leaves the currently running slot intact.
+Use the app's firmware checker or select the signed application file
+with **Firmware updates → Update ESP firmware (.bin)**. Never select
+the bootloader, partition table or OTA metadata in the mobile picker.
+The app authenticates the manifest and writes sequential chunks to
+the inactive slot. The ESP verifies the digest and signature before
+switching slots. A failed transfer leaves the running slot intact.
 
-The release copy intended for subsequent BLE OTA is
-`Car/BLE-Car-Key-v3.4.0-signed-ota.bin`. Do not use the bootloader,
-partition-table, or OTA-metadata binaries in the mobile OTA picker.
-
-Reinstalling the same signed application image is supported and is a useful
-end-to-end OTA test. It is written to the inactive OTA slot, verified, selected
-for boot, and marked valid after a continuous minute of healthy BLE operation
-following restart (v2.7.0+). Keep stable power throughout the transfer and this
-validation period. Open **Settings > Device health and firmware version**, then
-refresh after one minute to confirm both the running version and **Validated**
-status. Health is fetched only on opening that view or pressing Refresh.
-If the BLE host, advertising, or maintenance watchdog fails the probation,
-rollback remains enabled; the probation deadline is two minutes. A second OTA
-transfer is refused while the current image is pending validation.
-
-Recent builds negotiate up to a 517-byte ATT MTU and request a 7.5-15 ms,
-zero-latency connection while an OTA session is active. The Android client also
-requests its high-throughput connection priority before sending `OTA:START` and
-sizes chunks to the negotiated MTU. The first update from older firmware still
-uses that firmware's 185-byte MTU, but benefits from the phone-side priority
-request; later updates use both optimizations. Acknowledged writes remain in use
-so a dropped or rejected chunk is detected rather than silently skipped.
+Keep power stable through transfer and for two minutes after restart.
+Confirm the running build and **Validated** in Car Health. The controller
+requires a continuous minute of healthy BLE operation and refuses another
+update during probation. If the startup checks fail, rollback stays enabled.
 
 If the signing key is lost, future BLE updates will be rejected. Because
 hardware Secure Boot is not enabled, installing a new full USB bootstrap with

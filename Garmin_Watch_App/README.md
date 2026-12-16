@@ -4,12 +4,12 @@ Unattended retries wait 1.5, 1.5, 3, 6, 12 and then 20 seconds. A tap
 interrupts the wait. The two-minute inactivity window still applies.
 An uncertain press only triggers a receipt query.
 
-Use the [3.4 controller firmware](../UPGRADE_V3.md). Both watch apps
+Use the [3.5 controller firmware](../UPGRADE_V3.md). Both watch apps
 can be installed together. Give each app its own press-only key.
 
-In Android Remote Key 3.4, open the car's settings and choose **Manage
+In Android Remote Key, open the car's settings and choose **Manage
 access → Add device → Create a Garmin watch key**. Name the watch and
-choose **Approve**. Firmware 2.x cannot issue watch keys.
+choose **Approve**.
 
 Copy all 37 characters of the generated key (including the prefix from
 `RK01-` to `RK16-`) into **Connect IQ → BLE Car Key → Settings**.

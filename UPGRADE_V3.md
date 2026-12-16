@@ -1,50 +1,21 @@
 # Install Remote Key 3.5
 
-**Update the controllers first, then the phone and watch.** Version 3 changes
-the BLE commands on both ends. Plan for an interruption while the versions
-differ. Keep a working physical remote and a copy of each device key available.
-Finish any pending car key change before upgrading. Keep your old firmware
-and clients together in case you need to revert.
+Use [the current releases](README.md#install) and keep a physical remote
+available during installation. Finish any pending key change before updating.
+Normal updates preserve the car and gate access lists and saved radio settings.
 
-Use Gate 3.5 with Android and BLE Gate Key 3.5. Car 3.4.x and BLE Car Key 3.3.x still work.
-Existing 3.1 and later named credentials survive normal firmware upgrades.
-The two split-write characteristics have been removed. If a client has
-cached the old service layout, reconnect and reset the pairing if needed.
-Compact Android connections now include gate status. Owner management requires a larger MTU.
-
-**Check who knows the old secret before upgrading.** The car's saved PSK
-and the gate's `ble_psk` become their respective owner credentials. If either
-was shared, including with a previous watch, generate separate random
-32-character hex owner keys in your password manager. Change the Car PSK on
-the car and app together using the existing Android app before upgrading if
-available. Otherwise change it immediately after upgrading, before sharing
-access. Set the private Gate owner key in `secrets.yaml` before compiling.
-Remove old owner secrets from watches and other clients. Anyone with the
-owner PSK can restore owner access.
-
-The paths below are relative to the extracted release. `SHA256SUMS` lists
-the files and their hashes. No private signing keys or device credentials
-are supplied.
+Keep a different private owner PSK for each controller in your password
+manager. Anyone with a copy can restore owner access. If a key was shared,
+change it and issue separate press-only credentials. Set the gate owner key
+in `secrets.yaml`. Keep signing keys and device credentials out of Git.
 
 ## 1. Car
 
-If you run 3.5.x, check for updates in the car settings or choose
+On a provisioned controller, check for updates in the car settings or choose
 **Firmware updates → Update ESP firmware (.bin)** and select the
 [signed 3.5.5 image](https://github.com/JshStadler/esp32-secure-ble-key/releases/download/firmware-v3.5.5/BLE-Car-Key-v3.5.5-signed-ota.bin).
 Keep power stable through the transfer and for two minutes after restart.
 Build `5ac3a9d482e1` already contains this update.
-
-For migration from 2.x on a provisioned ESP32-C3 with the dual-slot layout, signed OTA support and
-the same firmware signing key, use the **existing** Android app's local
-firmware picker. Select `BLE-Car-Key-v3.5.5-signed-ota.bin` only. Keep
-power stable throughout the transfer and for at least two minutes after
-restart. The old app will lose authentication once the new image starts.
-No phone or watch connection is needed for validation. The firmware checks
-for a continuous healthy minute of local BLE operation and requests rollback
-if validation has not succeeded by the two-minute check. Use the new app in
-step 3 to verify the running version before retrying. A live health read of
-2.x means the old firmware is running. Check the old app's event log for
-the transfer result before assuming rollback.
 
 For USB recovery, a single-slot installation or a new board, read
 [Car USB installation](ESP32-C3_Firmware/OTA_BOOTSTRAP.md). An installed
@@ -58,10 +29,7 @@ to your ESPHome project, retaining the relative paths of the headers and
 `components` directory. Keep your own `secrets.yaml` alongside the YAML.
 Set `car_ble_address` to the Car card’s Bluetooth address for optional passive
 presence. Check the controller name, static address, board and pins against your
-installation. Only `ble_psk` is used as the BLE owner key. The former
-`ble_psk2` and other static guest slots are retired. Replace any pre-3.1 shared keys
-through Manage access. Review any automations that used
-the old event names. See the [Home Assistant setup](ESPHome_Gate_Firmware/README.md).
+installation. Only `ble_psk` is used as the BLE owner key. See the [Home Assistant setup](ESPHome_Gate_Firmware/README.md).
 
 With ESPHome 2026.11.3, run these commands from the configuration directory
 or use the ESPHome dashboard to validate and install.
@@ -84,9 +52,8 @@ ESPHome device for Gate. Check the selected device and key for each card.
 Saving a key and authenticating a device do not press the remote.
 
 Open the car's device settings and refresh device health. Confirm firmware
-`3.4.x` and **Validated** after OTA startup. A first USB flash may show **Initial / USB installation**. If the bootloader reverted to an
-earlier version, use USB recovery or a compatible old client. Check that the
-gate card shows the expected controller state.
+`3.5.5` and **Validated** after OTA startup. A first USB flash may show
+**Initial / USB installation**. Check the gate card for live position.
 
 ## 4. Share press access
 
@@ -132,12 +99,12 @@ There is no online password reset.
 
 ## 5. Install on Garmin
 
-The two Garmin apps can coexist. The `.iq` packages are for Connect IQ
-distribution. For USB sideloading, copy only the matching model's `.prg`
-files to `GARMIN/APPS` on the watch. For example, a Forerunner 265 takes
-`Garmin/Car-fr265.prg` and `Garmin/Gate-fr265.prg`. In Garmin Connect
-or Connect IQ paste each generated watch key into its matching app's
-**Watch key** setting, save, sync and reopen the app. Never enter the owner PSK.
+Install [BLE Car Key](Garmin_Watch_App/README.md) and
+[BLE Gate Key](Garmin_Gate_Watch_App/README.md) through Connect IQ.
+The two apps can coexist. Paste each generated credential into its
+matching **Watch key** setting, save, sync and reopen the app.
+Never enter the owner PSK. For USB sideloading use only the matching
+model's `.prg` in `GARMIN/APPS`. The `.iq` package is for distribution.
 If USB sideloading does not expose app settings, use a settings-capable
 Connect IQ installation to provision the key.
 

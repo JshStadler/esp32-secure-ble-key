@@ -9,7 +9,6 @@ or emit another Home Assistant event. See [the protocol](../PROTOCOL.md).
   and retained receipt for each connection.
 - The private owner PSK is the `ble_psk` secret. Keep it separate from
   your native API, Wi-Fi and Car credentials. Retire old shared secrets.
-  The previous `ble_psk2` and static guest slots no longer grant access.
 - Android **Manage access** provisions up to 16 guest credentials in NVS.
   Reboots and ordinary OTA installs retain the list. Protect the board,
   flash backups and compiled firmware. Raw flash is not encrypted by this app.
@@ -23,9 +22,7 @@ Copy the complete `ESPHome_Gate_Firmware` directory from the release. Keep
 Changing the owner PSK requires a recompile. Changing a guest does not.
 
 The production configuration preserves the installed controller identity
-`centurion-d5-evo` and its original manual address `10.0.0.32`. The temporary
-spare-board BLE indicator on GPIO2 has been removed, so the YAML is a drop-in
-replacement for the existing gate controller wiring.
+`centurion-d5-evo` and its original manual address `10.0.0.32`. Verify the board, address and pin assignments against your installation.
 
 After boot, logs must show `gate-ble-v3.5.4-live` and
 `max BLE clients = 5`. The same build string is exposed as the diagnostic
@@ -39,10 +36,8 @@ use the same LED decoder. Closing needs two qualifying intervals (165–330
 pulses/minute), opening needs three (70–145), and a steady position uses
 the 2.1-second pulse timeout. Fault patterns take precedence. There is no
 fixed post-press delay and no inferred position from relay activation.
-When upgrading from before 3.5.2, also update `components/gate_ble_signal/gate_ble_signal.h`.
 The gate sends each status update directly to each authenticated subscriber.
 Five subscribers receive five notifications in total per state change.
-When upgrading from 3.4, copy the new `gate_state_v3.h` beside the YAML.
 Test with a phone and watch connected. Check that both show the same
 state when a separate remote operates the gate. Check the final steady state
 and reconnect after disabling a credential.
@@ -138,13 +133,11 @@ The card locks after three minutes from the last request, on page hide
 or removal, or via **Lock**. The gate rejects stale revisions. If the
 connection drops while editing, unlock again and check the list before
 retrying. **BLE Guest count** includes all active, suspended and pending
-devices. Old numbered directory sensors and the legacy
-`manage_remote` action are retired. The card encrypts names and credentials
+devices. The card encrypts names and credentials
 in transit. The last successful press name remains visible in HA.
 
 **Gate BLE Remote** emits `owner_press` or `guest_1_press` through
-`guest_16_press` for a new accepted press. Update old transport-based
-automations. **Last BLE Remote** supplies the configured name. Slot numbers
+`guest_16_press` for a new accepted press. **Last BLE Remote** supplies the configured name. Slot numbers
 can be reused, so review slot-specific automations before reassigning one.
 Queries, repeats, rejected requests and list edits never emit a press event.
 
@@ -185,11 +178,7 @@ watch connected together; disconnect/reconnect during Refresh; and confirm
 ordinary phone/watch presses and live gate state still work. Verify the relay
 does not operate simply by opening health. Physical validation is still needed.
 
-## Legacy v1 rollback files
-
-`secure_ble_key_v1.yaml` and `secure_ble_key_v1.h` remain only as a rollback
-reference for the earlier compatibility prototype. Do not include them in the
-API-v3 configuration.
+## Wi-Fi recovery
 
 Do not change the existing Wi-Fi or API `reboot_timeout` settings for this use
 case. BLE and Wi-Fi can operate concurrently; if Wi-Fi is lost, ESPHome may

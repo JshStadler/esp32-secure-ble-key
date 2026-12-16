@@ -501,16 +501,16 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
         val control = otaControl
         val current = nonce
         if (compact) return done(false, "Reconnect with a larger BLE packet size to change radio settings.")
-        if (!radioSupported || control == null) { done(false, "Update the Car firmware to v2.7.0 or later first."); return }
+        if (!radioSupported || control == null) { done(false, "Update the car firmware to change radio settings."); return }
         if (stopped || !ready || current == null || queue.busy || pendingCommand != null || pskRequest != null ||
             otaInFlight || radioCallback != null || healthCallback != null) {
             done(false, "Connection is busy or recovering. Try again when connected."); return
         }
         if (settings.txPowerDbm != null && !radioPowerSupported) {
-            done(false, "Update the standalone ESP firmware to v2.8.8 for transmit power control."); return
+            done(false, "Update the car firmware to adjust transmit power."); return
         }
         if (settings.idleTxPowerDbm != null && !radioDualPowerSupported) {
-            done(false, "Update the standalone ESP firmware to v2.8.10 for connected/recent and inactive advertising power."); return
+            done(false, "Update the car firmware to set a separate idle advertising power."); return
         }
         if (!settings.valid() || negotiatedMtu < settings.minimumMtu) { done(false, "Invalid settings or BLE MTU too small; reconnect and try again."); return }
         if (!owner) return done(false, "Owner access required")
@@ -729,7 +729,7 @@ class BleCarKeyClient(private val context: Context, private val bluetoothManager
     }
     fun updatePsk(newPsk: String): Boolean {
         if (compact) { listener.onPskUpdateResult(false, "Reconnect with a larger BLE packet size to change the PSK."); return true }
-        if (!securePskSupported) { listener.onPskUpdateResult(false, "Update the car firmware to v2.6.0 or later before changing its PSK"); return true }
+        if (!securePskSupported) { listener.onPskUpdateResult(false, "Update the car firmware before changing its PSK."); return true }
         val current = nonce ?: return false
         val c = pskUpdate ?: return false
         if (!PskUpdateProtocol.validNewKey(newPsk)) { listener.onPskUpdateResult(false, PskKeyPolicy.NEW_KEY_GUIDANCE); return true }

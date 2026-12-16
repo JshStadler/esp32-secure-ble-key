@@ -1298,9 +1298,9 @@ class MainActivity : ThemedActivity() {
         }
         val idlePower = current.idleTxPowerDbm?.let { powerInput(if (connectionsStayHigh) "Inactive advertising power (dBm)" else "Inactive transmit power (dBm)", it) }
         layout.addView(text(when {
-            power == null -> "Transmit power control requires standalone ESP firmware v2.8.8 or later."
-            idlePower == null -> "This firmware uses one fixed power level. Update to v2.8.10 for connected/recent and inactive advertising power."
-            !connectionsStayHigh -> "Update the standalone ESP firmware to v2.8.10 to keep connected links at high power. This older firmware also lowers connection power after inactivity."
+            power == null -> "Update the car firmware to adjust transmit power."
+            idlePower == null -> "This controller uses one power level. Update the firmware to set a separate idle advertising power."
+            !connectionsStayHigh -> "This controller also lowers connection power when idle. Update the firmware to keep connected links at the recent power level."
             else -> "Both power levels default to +${RadioSettings.DEFAULT_POWER_DBM} dBm for range. After inactivity, advertising slows down. Lowering inactive power can reduce how often the gate detects the car."
         }, 13f, false).apply { setTextColor(colors.secondary) })
         layout.addView(text("Enter 20–2000 ms as a number or range (50-100). Use multiples of 0.625 ms. The inactive interval must be at least as long. The timer accepts 5–3600 seconds. Changes persist on the ESP.", 13f, false).apply {

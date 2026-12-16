@@ -1,7 +1,7 @@
 # Remote Key — native Android app
 
-Use this native Kotlin/Android app with [Car 3.4.x and Gate 3.5 firmware](../UPGRADE_V3.md). It controls
-the separately identified Car and Gate devices without a Flutter runtime.
+Remote Key controls [Car and Gate 3.5](../UPGRADE_V3.md) over Bluetooth.
+The Kotlin app supports multiple controllers.
 
 At MTU 36 or above the app uses full commands. At MTU 23–35 it uses the
 [compact format](../PROTOCOL.md#compact-commands) for press-only access,
@@ -18,11 +18,8 @@ The release application ID and Kotlin namespace are `dev.logiclabs.remotekey`.
 Debug builds use `dev.logiclabs.remotekey.test` so they can be installed alongside
 the release app. Both display **Remote Key**.
 
-This identity is a new installation relative to `dev.jshstadler.carkey` (and its
-`.test` variant). Android does not migrate the old app's encrypted preferences,
-Keystore entries, device configuration, or history. Keep the existing app until
-you have reconfigured Remote Key with the device PSKs from your password manager
-and verified access. Saved PSKs cannot be revealed in the old app.
+Different application IDs have separate Keystore entries and preferences.
+Keep owner credentials in a password manager for recovery.
 
 Privacy and support: `info@6675162.xyz`. The app contains no ads. Read the bundled
 privacy policy from App Settings or the authentication screen. App Settings also
@@ -79,7 +76,7 @@ Fresh installations start with no device cards. After app authentication, select
 one or both firmware types, or choose **Set up later**. Selected cards use neutral
 type labels; open their settings to set a name and the installed device's PSK.
 The dashboard offers **Add device**. **Set up** enters the installed key without authorizing a press. Existing saved device lists
-and legacy credentials are retained on upgrade, and removing all cards does not
+and saved credentials are retained on upgrade, and removing all cards does not
 restart onboarding.
 
 The dashboard distinguishes Bluetooth off, switching on/off, missing permission,
@@ -198,8 +195,8 @@ background colour; text and icons adapt their contrast. Use the launcher's widge
 action to change the device, icon or colour, with the current values preselected. Save applies
 the edit; Cancel leaves the widget unchanged. The widget remains resizable to 1×1 or larger. Connecting/sending retain their progress colours.
 
-Device Settings checks public GitHub firmware releases when opened, with a
-five-minute in-memory metadata cache and an explicit Check again action. There
+In Device Settings, tap **Check for firmware updates** to query GitHub.
+The app caches release metadata in memory for five minutes. There
 is no periodic background update job. Standalone ESP32-C3 releases can be
 downloaded, checked for size, SHA-256 and chip type, then installed through the
 existing authenticated BLE updater after confirmation. The ESP still verifies
@@ -286,7 +283,7 @@ Use JDK 21 and the included wrapper (Android 16 Robolectric tests require Java 2
 the app still compiles to Java 17 bytecode):
 
 ```powershell
-$env:JAVA_HOME = 'C:\path\to\jdk-17'
+$env:JAVA_HOME = 'C:\path\to\jdk-21'
 .\gradlew.bat assembleDebug
 ```
 
@@ -322,13 +319,13 @@ unobfuscated.
 ### Standalone ESP radio settings
 
 Open **Device health → Radio settings**. Select power from -12 to +9 dBm in
-3 dB steps. From 3.4.2, **Restore defaults** selects +9 dBm for both power
+3 dB steps. **Restore defaults** selects +9 dBm for both power
 levels, 50–100 ms recent and 200–400 ms inactive intervals, and a 60-second
 timer. Opening this screen shows the ESP's saved settings. Tap **Save to ESP**
 to apply changes. Save authenticates and persists the complete configuration, applies
 power to advertising and active links, then explicitly reads health back.
 Device health distinguishes the saved target from the controller's actual
-advertising/connection settings. Earlier firmware retains interval controls.
+advertising/connection settings.
 Gate ESPHome transmit power continues to be set in its YAML configuration.
 
 Phone RSSI requests are on demand. A timed-out or canceled controller request
@@ -336,11 +333,11 @@ is quarantined until its callback arrives or the GATT connection is discarded;
 late callbacks cannot fulfill a newer measurement. Optional RSSI failure does
 not prevent key commands or the ESP health snapshot.
 
-### Connected links stay high (2.8.10)
+### Connected links
 
-Firmware 2.8.10 uses the high power target for default/non-advertising traffic and
-every connected link at all times. The inactive target affects advertising only;
-its timer is shared with the fast/slow advertising intervals. Choose equal targets
+The car uses the high power target for default/non-advertising traffic and
+every connected link at all times. The inactive target affects advertising only.
+It shares the timer used for the fast and slow advertising intervals. Choose equal targets
 for fixed power. Existing settings are preserved on upgrade.
 
 Boot, connection results, disconnects and authenticated activity restart the
@@ -349,6 +346,4 @@ advertising power determines initial discovery range. Health reads do not extend
 the timer. OTA keeps advertising high until its transfer ends. Health distinguishes
 the two saved targets from actual advertising and current-link power.
 
-The `linkpower1` capability identifies this policy. The earlier 2.8.9 dual-power
-firmware also lowered connected power; the app displays that older behavior and
-requests a firmware update rather than claiming connected links remain high.
+The `linkpower1` capability identifies this policy.

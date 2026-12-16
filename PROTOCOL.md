@@ -224,7 +224,7 @@ arrives, the card labels signed snapshots as last known. The next connection
 tries the subscription again. Authentication, command receipts and maintenance
 retain their normal failure handling.
 
-## On-demand Car health (v2.7.0)
+## On-demand Car health
 
 The existing read-only identity characteristic `a1b2c3d4-e5f6-7890-abcd-ef1234567897`
 keeps its UUID and handle. Before authentication the challenge precedes
@@ -233,23 +233,25 @@ owner connection, an explicit read appends comma-separated health fields to this
 capability list. The two lines below are concatenated without a newline on the wire.
 
 ```text
-,fw=3.1.1,build=012345abcdef,idf=v6.0.1,up=123,reset=power_on,ota=valid,heap=120000,minheap=100000,links=1,advrec=0,ghost=0
-,fastmin=80,fastmax=160,slowmin=320,slowmax=640,idlesec=60,advmode=recent
+,fw=3.5.5,build=5ac3a9d482e1,idf=6.0.1 test LS 85.0%,up=123,reset=power_on,ota=valid,heap=120000,minheap=100000,links=1,advrec=0,ghost=0
+,fastmin=80,fastmax=160,slowmin=320,slowmax=640,idlesec=60,advmode=recent,rssi=-67,txdbm=9,txidle=9,txmode=recent,txadv=9,txconn=9
 ```
 
 `fw` is the running ESP app descriptor version, `build` is the first six bytes
 of its ELF SHA-256 as hex, `up` is uptime in seconds, and memory values are bytes.
+The `idf` string in 3.5.5 includes a `test LS` suffix estimating the percentage
+of uptime spent in automatic light sleep. The field can also report `n/a`.
 Recovery counters are RAM counters since boot. `reset` reports the ESP reset
 reason; application-triggered software resets add a reason retained in RTC RAM
 without writing flash. `ota` is `pending`, `valid`, `initial`, or `unknown`.
 Advertising min/max values use 0.625ms BLE units, `idlesec` is seconds, and
 `advmode` is `recent`, `inactive`, or `off` (all connection slots may be occupied).
-Firmware v2.8.4 optionally appends `,rssi=-67`: the RSSI in dBm measured by the
+The optional field `rssi=-67` gives the RSSI in dBm measured by the
 ESP for **this authenticated connection**. A failed/unavailable controller
 reading is omitted (127 is never a valid measurement). Android separately
 requests connected RSSI from its own controller only when the health view is
 opened/refreshed. The two directions are labelled explicitly; there is no
-background RSSI polling. Older firmware remains readable without this field.
+background RSSI polling.
 Health is a maximum 512-byte ASCII read; clients must support long reads if
 the negotiated MTU is smaller. Unknown capabilities/fields can be ignored.
 
@@ -261,7 +263,7 @@ New firmware refuses another OTA START with `ERR:OTA_PROBATION` until its pendin
 image has passed the startup health check. The normal single-use OTA START
 authentication is still required before returning this status.
 
-## Car advertising configuration (radio1, v2.7.0)
+## Car advertising configuration (radio1)
 
 Write to the existing OTA-control characteristic `...7898` on an authenticated
 connection. Its properties and handle are unchanged. Configuration is:
@@ -291,7 +293,7 @@ the actual values. After Save, Android explicitly reads them back. Saving
 starts the recent-activity window and restarts advertising with the new values;
 existing connections are retained. A host callout handles the inactive deadline.
 
-## Car transmit power configuration (radio2, v2.8.8)
+## Car transmit power configuration (radio2)
 
 `radio2` extends `radio1` on the same OTA-control characteristic, without changing
 GATT handles. Clients only use it when the ESP advertises the new capability.
@@ -306,10 +308,10 @@ packet = 0x05 || config2 || HMAC-SHA256(PSK, transcript)  # 44 bytes, MTU >= 47
 Allowed power levels are -12, -9, -6, -3, 0, +3, +6 and +9 dBm.
 The full MAC covers the signed power byte and fresh challenge. Authentication,
 nonce rotation, OTA exclusion, and failure limits are the same as radio1.
-Legacy radio1 writes preserve the current power target.
+A radio1 write preserves both power targets. A radio2 write sets both to the supplied value.
 
 Firmware applies and verifies default, advertising and every active connection's
-controller power before committing the complete v2 configuration. A failure
+controller power before committing the complete configuration. A failure
 restores the previous target to all affected links. `ERR:RADIO_APPLY` means the
 controller rejected the update and the previous target was restored;
 `ERR:RADIO_SAVE` means persistence failed and the previous target was restored.
@@ -318,11 +320,10 @@ never assume the controller matches the saved target after this error.
 Interval changes become active only after persistence succeeds. A missing
 acknowledgement remains an uncertain outcome: reconnect and read health.
 
-The `radio2` NVS record is version 2 plus the 11-byte config. Firmware falls back
-to a valid legacy `radio1` record with +3 dBm when no valid v2 record exists.
-It retains that legacy record for rollback, so a downgrade restores the older
-intervals and fixed power rather than the newer radio settings. New connections
-receive the saved target individually using their actual controller handle.
+At boot the controller uses the first valid NVS record in order of preference
+`radio3`, `radio2`, then `radio1`. A timing-only `radio1` record loads both
+power targets at +3 dBm. A `radio2` record applies its one target to both.
+An explicit save writes `radio3`. Reading settings does not rewrite flash.
 
 Authenticated health adds `txdbm` (saved target), `txadv` (controller advertising
 power) and `txconn` (controller power for this connection), all in dBm. Failed
@@ -330,10 +331,10 @@ controller reads omit the actual field rather than reporting a placeholder.
 These values are controller settings, not measured RF output or received RSSI.
 The existing 512-byte health limit is unchanged.
 
-## Recent and inactive advertising power (radio3, v2.8.10)
+## Recent and inactive advertising power (radio3)
 
 `radio3` adds a second signed power byte to radio2. No GATT handles change.
-From 3.4.2, the factory and Android reset defaults are +9 dBm for both targets.
+The factory and Android reset defaults are +9 dBm for both targets.
 Existing stored settings still take precedence at boot.
 
 ```text
@@ -346,10 +347,7 @@ packet = 0x06 || config3 || HMAC-SHA256(PSK, transcript)  # 45 bytes, MTU >= 48
 Both levels use the existing -12..+9 dBm / 3 dB step limits; inactive power must
 not exceed recent power. Equal values keep fixed power. The two targets and
 intervals are validated, authenticated and saved together in the version-3
-`radio3` NVS blob. A valid radio2 configuration migrates with its existing fixed
-power assigned to both targets. Radio1 migrates with both at +3 dBm. Older NVS
-records remain available to downgraded firmware. Old radio1 writes preserve both
-power targets; old radio2 writes deliberately select fixed power for both.
+`radio3` NVS blob. Older NVS records remain intact for rollback.
 
 The default (non-advertising) controller power and each connected link always
 use the configured high/recent target. Only advertising power follows the
@@ -370,17 +368,14 @@ A failed automatic transition attempts to restore high advertising power and
 all high-power links, then retries at most once every five seconds on the existing
 maintenance loop. Actual readback may differ from the intended mode after an error.
 
-New health fields are `txidle` (saved inactive target) and `txmode`
+Health fields include `txidle` (saved inactive target) and `txmode`
 (`recent`, `inactive`, or `update`) for advertising. `txdbm` is the saved high
 connection/recent-advertising target; `txadv` / `txconn` are actual controller
 readbacks. `linkpower1` announces that connected links always use the high target.
-The earlier 2.8.9 radio3 implementation lacks this capability and also reduced
-connected power; updated clients identify that older behavior and request an
-upgrade. The radio3 packet and NVS format are unchanged.
 A configuration save enters the recent window immediately. If saving fails,
 firmware restores independent previous connection and advertising power levels.
 
-## Car PSK2 (v2.6.0)
+## Car owner key rotation (PSK2)
 
 The identity characteristic advertises `psk2`. Updating a key requires an
 authenticated connection and a fresh challenge. The old plaintext update
