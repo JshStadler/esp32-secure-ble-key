@@ -176,6 +176,15 @@ class AppAppearanceTest {
                 render(settings.window!!.decorView, "settings-$dark")
                 val appearance = children(settings.window!!.decorView).filterIsInstance<TextView>().single { it.text == "Theme and accent colour" }
                 assertTrue(appearance.isEnabled)
+                children(settings.window!!.decorView).filterIsInstance<TextView>()
+                    .single { it.text == "Setup and project info" }.performClick()
+                val info = ShadowAlertDialog.getLatestAlertDialog()
+                render(info.window!!.decorView, "setup-info-$dark")
+                val help = children(info.window!!.decorView).filterIsInstance<TextView>()
+                assertTrue(help.any { it.text.contains("Keep keys") })
+                assertTrue(help.any { it.text.contains("pull requests") })
+                info.dismiss()
+                assertTrue(settings.isShowing)
                 settings.dismiss()
                 // Open the actual appearance panel without the settings button's
                 // unrelated encrypted-credential writes (no Android Keystore here).
@@ -201,6 +210,38 @@ class AppAppearanceTest {
             Robolectric.buildActivity(LogActivity::class.java).setup().use { render(it.get().window.decorView, "logs-$dark") }
         }
     }
+    @Test fun setupHelpOpensOnlyPublicLinksAndPreservesDeviceSelection() {
+        RuntimeEnvironment.setQualifiers("w360dp-h800dp-notnight-mdpi")
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            MainActivity::class.java.getDeclaredMethod("showInitialSetup").apply { isAccessible = true }.invoke(activity)
+            val chooser = ShadowAlertDialog.getLatestAlertDialog()
+            render(chooser.window!!.decorView, "device-chooser")
+            val choices = chooser.listView
+            choices.performItemClick(choices.adapter.getView(0, null, choices), 0, 0L)
+            assertTrue(choices.isItemChecked(0))
+            chooser.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+            val info = ShadowAlertDialog.getLatestAlertDialog()
+            render(info.window!!.decorView, "project-info")
+            val buttons = children(info.window!!.decorView).filterIsInstance<android.widget.Button>()
+            val repo = "https://github.com/JshStadler/esp32-secure-ble-key"
+            for ((label, url) in listOf("Open setup guide on GitHub" to "$repo/blob/main/UPGRADE_V3.md",
+                "Open project on GitHub" to repo)) {
+                buttons.single { it.text == label }.performClick()
+                val intent = shadowOf(activity).nextStartedActivity
+                assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+                assertEquals(url, intent.dataString)
+                assertNull(intent.extras)
+            }
+            info.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(info.isShowing)
+            assertTrue(chooser.isShowing)
+            assertTrue(choices.isItemChecked(0))
+            assertTrue(chooser.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+        }
+    }
+
     private fun render(view: View, name: String) {
         view.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, 360, 800)

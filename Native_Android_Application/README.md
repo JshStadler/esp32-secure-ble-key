@@ -28,6 +28,15 @@ on Android 13 and later. BLE operation does not depend on notification permissio
 The About section shows the installed app version and build number; its text can
 be selected/copied for support, and test builds retain their `-test` suffix.
 
+Tap **Help** in the device chooser, or **Setup and project info** on the empty
+dashboard or under **App Settings → About**. The panel links to the
+[installation and access guide](../UPGRADE_V3.md) and the
+[GitHub project](https://github.com/JshStadler/esp32-secure-ble-key).
+You can ask an AI assistant to adapt the public instructions to your board.
+Keep keys, QR codes, pairing text and private configuration files out of chats
+and public issues. Pull requests for features, fixes and documentation are
+welcome and will be considered. Include what you tested.
+
 **App Settings → Theme and accent colour** offers Follow system (the default), Light,
 or Dark, plus Blue, Teal, Green, Purple, Orange or Rose accents. The selected theme
 and accent cover the dashboard, settings, dialogs, authentication, logs and widget

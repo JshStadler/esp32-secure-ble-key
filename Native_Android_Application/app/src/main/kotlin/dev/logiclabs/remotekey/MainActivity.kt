@@ -466,6 +466,8 @@ class MainActivity : ThemedActivity() {
                     setPadding(0, 0, 0, dp(24))
                 })
                 addView(primaryButton("Add device") { showAddDevice() }, LinearLayout.LayoutParams(-1, -2))
+                addView(settingRow("Setup and project info") { showProjectInfo() },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             })
         }
 
@@ -570,6 +572,7 @@ class MainActivity : ThemedActivity() {
                 selected[which] = checked
                 initialSetupDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = selected.any { it }
             }
+            .setNeutralButton("Help", null)
             .setNegativeButton("Set up later") { _, _ -> completeInitialSetup(emptyList()) }
             .setPositiveButton("Continue") { _, _ ->
                 completeInitialSetup(types.filterIndexed { index, _ -> selected[index] }.map { type ->
@@ -582,6 +585,8 @@ class MainActivity : ThemedActivity() {
         dialog.setOnDismissListener { initialSetupDialog = null }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+        // Keep the device selection intact while the guide is open.
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { showProjectInfo() }
     }
 
     private fun completeInitialSetup(selectedProfiles: List<BleDeviceProfile>) {
@@ -1957,6 +1962,8 @@ class MainActivity : ThemedActivity() {
         options.addView(text("Includes versions and signal readings. Excludes keys, addresses and logs.", 12f, false),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         options.addView(sectionLabel("About"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        options.addView(settingRow("Setup and project info") { showProjectInfo() },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         options.addView(text("App version: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", 14f, false).apply {
             setTextIsSelectable(true)
             setTextColor(colors.secondary)
@@ -2017,6 +2024,48 @@ class MainActivity : ThemedActivity() {
                     recreate()
                 }
             }.show()
+    }
+
+    private fun showProjectInfo() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(16))
+        }
+        fun paragraph(message: String) {
+            content.addView(text(message, 15f, false).apply {
+                setPadding(0, 0, 0, dp(12))
+                setTextIsSelectable(true)
+            })
+        }
+        fun link(label: String, url: String) {
+            content.addView(settingRow(label) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    AppAppearance.dialog(this)
+                        .setTitle("Copy this link to a browser")
+                        .setView(text(url, 15f, false).apply {
+                            setTextIsSelectable(true)
+                            setPadding(dp(20), dp(12), dp(20), dp(12))
+                        })
+                        .setPositiveButton("Done", null).show()
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        }
+        content.addView(sectionLabel("Choose your controller"))
+        paragraph("Choose Standalone for the ESP32-C3 car remote or ESPHome for the gate. Both need compatible hardware and firmware. If someone invited you, add the device and choose Join with QR or text.")
+        link("Open setup guide on GitHub", "${FirmwareUpdates.REPO}/blob/main/UPGRADE_V3.md")
+        content.addView(sectionLabel("Get help with your setup"))
+        paragraph("You can give an AI assistant the public guide, your board model and your goal. Ask for a setup checklist and check it against the guide before you make changes.")
+        paragraph("Keep keys, pairing codes, passwords and private configuration files out of chats and public posts.")
+        content.addView(sectionLabel("Contribute"))
+        paragraph("We welcome and will consider pull requests for new features, fixes and documentation. Describe your change and how you tested it.")
+        link("Open project on GitHub", FirmwareUpdates.REPO)
+        AppAppearance.dialog(this)
+            .setTitle("Setup and project info")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setPositiveButton("Done", null)
+            .show()
     }
 
     private fun showPrivacyPolicy() {
