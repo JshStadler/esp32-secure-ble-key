@@ -96,6 +96,7 @@ class MainActivity : ThemedActivity() {
 
     private var appForeground = false
     private var initialSetupPending = false
+    private var welcomeDialog: AlertDialog? = null
     private var initialSetupDialog: AlertDialog? = null
     private var bluetoothAvailability = BluetoothAvailability.PERMISSION_REQUIRED
     private var bluetoothBanner: LinearLayout? = null
@@ -273,6 +274,7 @@ class MainActivity : ThemedActivity() {
         SharedPressQueue.unobserve(sharedPressObserver)
         BackgroundDeviceConnections.unobserve(backgroundConnectionObserver)
         firmwarePanels.forEach { it.close() }; firmwarePanels.clear()
+        welcomeDialog?.dismiss()
         initialSetupDialog?.dismiss()
         if (bluetoothReceiverRegistered) unregisterReceiver(bluetoothReceiver)
         radioDialog?.dismiss()
@@ -555,7 +557,9 @@ class MainActivity : ThemedActivity() {
 
     private fun onAppAuthenticated() {
         when {
-            initialSetupPending -> showInitialSetup()
+            initialSetupPending -> {
+                if (initialSetupDialog == null && welcomeDialog == null) showProjectInfo(firstLaunch = true)
+            }
             profiles.isNotEmpty() -> requestPermissionsAndStart()
             else -> refreshBluetoothState()
         }
@@ -2026,23 +2030,24 @@ class MainActivity : ThemedActivity() {
             }.show()
     }
 
-    private fun showProjectInfo() {
+    private fun showProjectInfo(firstLaunch: Boolean = false) {
+        if (isFinishing || isDestroyed) return
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(16))
         }
-        fun paragraph(message: String) {
-            content.addView(text(message, 15f, false).apply {
+        fun LinearLayout.paragraph(message: String) {
+            addView(text(message, 15f, false).apply {
                 setPadding(0, 0, 0, dp(12))
                 setTextIsSelectable(true)
             })
         }
-        fun link(label: String, url: String) {
-            content.addView(settingRow(label) {
+        fun LinearLayout.link(label: String, url: String) {
+            addView(settingRow(label) {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                 } catch (_: android.content.ActivityNotFoundException) {
-                    AppAppearance.dialog(this)
+                    AppAppearance.dialog(context)
                         .setTitle("Copy this link to a browser")
                         .setView(text(url, 15f, false).apply {
                             setTextIsSelectable(true)
@@ -2052,20 +2057,53 @@ class MainActivity : ThemedActivity() {
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
-        content.addView(sectionLabel("Choose your controller"))
-        paragraph("Choose Standalone for the ESP32-C3 car remote or ESPHome for the gate. Both need compatible hardware and firmware. If someone invited you, add the device and choose Join with QR or text.")
-        link("Open setup guide on GitHub", "${FirmwareUpdates.REPO}/blob/main/UPGRADE_V3.md")
-        content.addView(sectionLabel("Get help with your setup"))
-        paragraph("You can give an AI assistant the public guide, your board model and your goal. Ask for a setup checklist and check it against the guide before you make changes.")
-        paragraph("Keep keys, pairing codes, passwords and private configuration files out of chats and public posts.")
-        content.addView(sectionLabel("Contribute"))
-        paragraph("We welcome and will consider pull requests for new features, fixes and documentation. Describe your change and how you tested it.")
-        link("Open project on GitHub", FirmwareUpdates.REPO)
-        AppAppearance.dialog(this)
-            .setTitle("Setup and project info")
+        val docs = "${FirmwareUpdates.REPO}/blob/main"
+        content.apply {
+            paragraph("Remote Key is a DIY project. Your phone talks over Bluetooth to an ESP controller that operates your remote or gate. You need the hardware and matching firmware.")
+            addView(sectionLabel("1  Prepare your ESP"))
+            paragraph("Building your own? Tap a device below for setup steps. If an owner invited you, skip to step 2.")
+            settingsGroup("Standalone · car remote", "ESP32-C3 and a physical remote",
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    paragraph("Check the remote’s voltage and button circuit against the wiring guide before connecting it. Keep the output disconnected for the first test.")
+                    paragraph("For a blank ESP32-C3, build the car firmware with PlatformIO. Create a private owner key (PSK), provision it with the project helper and flash the full build over USB. The wireless update file alone cannot initialise a blank board.")
+                    paragraph("Already set up? Keep the existing key and do not erase the board.")
+                    link("Car wiring and parts", "${FirmwareUpdates.REPO}#car-hardware")
+                    link("USB installation and owner key", "$docs/ESP32-C3_Firmware/OTA_BOOTSTRAP.md")
+                })
+            settingsGroup("ESPHome · gate", "ESPHome project and gate controller",
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    paragraph("Copy the full gate project, including its headers and components. Match the board, pins and network settings to your installation.")
+                    paragraph("Set a unique ble_psk in your private secrets.yaml. Validate, compile and install the project with ESPHome. Check the startup logs before connecting the gate output.")
+                    link("ESPHome installation", "$docs/ESPHome_Gate_Firmware/README.md")
+                })
+            addView(sectionLabel("2  Pair your phone").apply { setPadding(0, dp(16), 0, dp(8)) })
+            paragraph("Choose the matching device type and allow Bluetooth access. In the device’s settings, tap Set PSK on app. Enter the same private key you installed on the ESP, or use Join with QR or text for an invitation.")
+            addView(sectionLabel("3  Check the connection"))
+            paragraph("Power the ESP and stay nearby. Look for Connected or a live gate position. Saving the key does not press the remote. If the device stays offline, check Bluetooth, firmware and the key.")
+            link("Open setup guide on GitHub", "$docs/UPGRADE_V3.md")
+            addView(sectionLabel("Get help with your setup"))
+            paragraph("Give an AI assistant the public guide, your board model and your goal. Ask for a checklist and check it against the guide before making changes.")
+            paragraph("Keep keys, pairing codes, passwords and private configuration files out of chats and public posts.")
+            addView(sectionLabel("Contribute"))
+            paragraph("We welcome pull requests for features, fixes and documentation. We’ll consider each one. Please describe your changes and how you tested them.")
+            link("Open project on GitHub", FirmwareUpdates.REPO)
+        }
+        val builder = AppAppearance.dialog(this)
+            .setTitle(if (firstLaunch) "Get started with Remote Key" else "Setup and project info")
             .setView(ScrollView(this).apply { addView(content) })
-            .setPositiveButton("Done", null)
-            .show()
+        if (firstLaunch) {
+            val welcome = builder.setCancelable(false)
+                .setNegativeButton("Later") { _, _ -> completeInitialSetup(emptyList()) }
+                .setPositiveButton("Choose devices") { _, _ -> showInitialSetup() }
+                .create()
+            welcomeDialog = welcome
+            welcome.setOnDismissListener { welcomeDialog = null }
+            welcome.show()
+        } else {
+            builder.setPositiveButton("Done", null).show()
+        }
     }
 
     private fun showPrivacyPolicy() {

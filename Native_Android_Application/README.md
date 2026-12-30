@@ -28,7 +28,13 @@ on Android 13 and later. BLE operation does not depend on notification permissio
 The About section shows the installed app version and build number; its text can
 be selected/copied for support, and test builds retain their `-test` suffix.
 
-Tap **Help** in the device chooser, or **Setup and project info** on the empty
+On first launch, **Get started with Remote Key** explains the hardware required,
+how to prepare a blank ESP32-C3 or install the ESPHome gate project, how to
+pair the phone and how to check a connection without pressing the remote.
+Expand either hardware option for offline steps and links to detailed instructions.
+Choose **Later** to explore the empty dashboard without configuring hardware.
+
+To reopen the guide, tap **Help** in the device chooser, or **Setup and project info** on the empty
 dashboard or under **App Settings → About**. The panel links to the
 [installation and access guide](../UPGRADE_V3.md) and the
 [GitHub project](https://github.com/JshStadler/esp32-secure-ble-key).

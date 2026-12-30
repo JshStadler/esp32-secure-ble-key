@@ -210,6 +210,38 @@ class AppAppearanceTest {
             Robolectric.buildActivity(LogActivity::class.java).setup().use { render(it.get().window.decorView, "logs-$dark") }
         }
     }
+    @Test fun firstLaunchShowsOfflineEspInstructionsBeforeChoosingDevices() {
+        RuntimeEnvironment.setQualifiers("w360dp-h800dp-notnight-mdpi")
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val authenticated = MainActivity::class.java.getDeclaredMethod("onAppAuthenticated").apply { isAccessible = true }
+            authenticated.invoke(activity)
+            val welcome = ShadowAlertDialog.getLatestAlertDialog()
+            authenticated.invoke(activity)
+            assertSame(welcome, ShadowAlertDialog.getLatestAlertDialog())
+            val root = welcome.window!!.decorView
+            render(root, "welcome")
+            val labels = children(root).filterIsInstance<TextView>()
+            assertTrue(labels.any { it.text.contains("DIY project") })
+            assertTrue(labels.any { it.text.contains("Join with QR or text") })
+            val car = labels.single { it.text.startsWith("Standalone ·") }
+            car.performClick()
+            assertTrue(labels.single { it.text.contains("PlatformIO") }.isShown)
+            render(root, "welcome-car")
+            car.performClick()
+            labels.single { it.text.startsWith("ESPHome ·") }.performClick()
+            assertTrue(labels.single { it.text.contains("ble_psk") }.isShown)
+            render(root, "welcome-gate")
+            assertNull(shadowOf(activity).nextStartedActivity)
+            welcome.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(welcome.isShowing)
+            val chooser = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals(2, chooser.listView.count)
+            assertFalse(chooser.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+        }
+    }
+
     @Test fun setupHelpOpensOnlyPublicLinksAndPreservesDeviceSelection() {
         RuntimeEnvironment.setQualifiers("w360dp-h800dp-notnight-mdpi")
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
@@ -225,7 +257,10 @@ class AppAppearanceTest {
             render(info.window!!.decorView, "project-info")
             val buttons = children(info.window!!.decorView).filterIsInstance<android.widget.Button>()
             val repo = "https://github.com/JshStadler/esp32-secure-ble-key"
-            for ((label, url) in listOf("Open setup guide on GitHub" to "$repo/blob/main/UPGRADE_V3.md",
+            for ((label, url) in listOf("Car wiring and parts" to "$repo#car-hardware",
+                "USB installation and owner key" to "$repo/blob/main/ESP32-C3_Firmware/OTA_BOOTSTRAP.md",
+                "ESPHome installation" to "$repo/blob/main/ESPHome_Gate_Firmware/README.md",
+                "Open setup guide on GitHub" to "$repo/blob/main/UPGRADE_V3.md",
                 "Open project on GitHub" to repo)) {
                 buttons.single { it.text == label }.performClick()
                 val intent = shadowOf(activity).nextStartedActivity
